@@ -16,6 +16,7 @@ host library, SoapySDR driver and command-line config tool. Design doc:
 | `firmware/kc705-cfgd/` | MicroBlaze config firmware: RPC server core (portable C) + radio backends |
 | `tools/kc705ctl/` | Python config tool |
 | `fpga/` | FPGA project (Vivado 2023.2, ADI HDL hdl_2023_r2) |
+| `fpga/bringup/` | Stand-alone hardware bring-up image: MicroBlaze console, AD9378/AD9528 SPI checks, clock frequency counters |
 | `scripts/fetch_deps.sh` | Fetch pinned ADI no-OS, XDMA driver, SoapySDR into `third_party/` |
 
 After editing the YAML files run `tools/regmap/gen_regmap.py .` and commit the generated files.

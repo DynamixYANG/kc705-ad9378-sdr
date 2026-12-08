@@ -1,0 +1,35 @@
+# KC705 bring-up image: register map of the custom block (same schema as docs/regmap/regmap.yaml).
+# This image is separate from the main design; its block lives at the MicroBlaze address 0x44A10000
+# and is not part of the host-visible map. Other peripherals are standard Xilinx IP, see
+# scripts/bd.tcl for their addresses.
+version: 1
+
+blocks:
+  - name: BRINGUP
+    base: 0x44A10000
+    tag: "BR"
+    version: 1
+    desc: Clock frequency / edge counter and build info (rtl/bringup_freq_counter.v)
+    regs:
+      - {name: BLOCK_ID,    offset: 0x00, access: ro, reset: 0x42520001}
+      - {name: DEVICE_ID,   offset: 0x04, access: ro, reset: 0x4B373035, desc: '"K705"'}
+      - {name: BUILD_TIME,  offset: 0x08, access: ro, desc: "USR_ACCESS TIMESTAMP: [31:27] day [26:23] month [22:17] year-2000 [16:12] h [11:6] m [5:0] s"}
+      - {name: SCRATCH,     offset: 0x0C, access: rw, reset: 0}
+      - {name: NUM_CH,      offset: 0x10, access: ro, reset: 8}
+      - {name: GATE_CYCLES, offset: 0x14, access: rw, reset: 100000000, desc: Gate length in CPU clocks, minimum 1000}
+      - {name: GATE_COUNT,  offset: 0x18, access: ro, desc: Gates completed since reset}
+      - {name: REF_HZ,      offset: 0x1C, access: ro, reset: 100000000, desc: CPU clock the gate is counted in}
+      - {name: UPTIME_LO,   offset: 0x20, access: ro, desc: CPU clocks since reset bits 31:0 (reading LO latches HI)}
+      - {name: UPTIME_HI,   offset: 0x24, access: ro}
+      - {name: FREQ,        offset: 0x40, access: ro, count: 8, desc: "Edges per gate; Hz = FREQ * REF_HZ / GATE_CYCLES"}
+      - {name: TOTAL,       offset: 0x80, access: ro, count: 8, desc: Edges since configuration (wraps)}
+
+channels:
+  0: FMC GBTCLK1 (B20/B21), AD9528 OUT1 FPGA_REF_CLK, GTX Quad 118 refclk1
+  1: FMC GBTCLK0 (D4/D5), not fitted on ADRV9009-W style cards
+  2: FMC LA00_CC (G6/G7), AD9528 OUT3 FPGA SYSREF
+  3: KC705 Si5324 output
+  4: KC705 Si570 USER_CLOCK (156.25 MHz at power-up)
+  5: KC705 SMA_MGT_REFCLK
+  6: KC705 USER_SMA_CLOCK
+  7: KC705 200 MHz SYSCLK (counter self-check)
