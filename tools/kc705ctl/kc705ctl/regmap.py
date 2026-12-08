@@ -204,7 +204,7 @@ OPS = {
     'PROFILE_LIST': (0x0050, [], ['count', 'names:str32[count]'], False),
     'PROFILE_LOAD': (0x0051, ['name:str32'], [], True),
     'PROFILE_STORE': (0x0052, ['name:str32'], [], False),
-    'PROFILE_INFO': (0x0053, [], ['name:str32', 'sample_rate_hz', 'tx_bw_hz', 'orx_bw_hz', 'lane_rate_khz'], False),
+    'PROFILE_INFO': (0x0053, ['name:str32'], ['name:str32', 'sample_rate_hz', 'tx_bw_hz', 'orx_bw_hz', 'lane_rate_khz'], False),
     'TEMPERATURE': (0x0060, [], ['temp_mdegc'], False),
     'GPIO_SET': (0x0061, ['mask', 'value'], [], False),
     'TDD_PINS': (0x0062, ['pa_mask', 'lna_mask'], [], False),

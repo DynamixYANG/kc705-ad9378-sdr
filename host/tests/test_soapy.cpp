@@ -1,0 +1,144 @@
+#include <gtest/gtest.h>
+
+#include <SoapySDR/Device.hpp>
+#include <SoapySDR/Formats.hpp>
+#include <SoapySDR/Modules.hpp>
+#include <SoapySDR/Time.hpp>
+
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <fstream>
+
+namespace {
+struct Soapy : public ::testing::Test {
+    static void SetUpTestSuite() { SoapySDR::loadModule(KC705_MODULE_PATH); }
+    SoapySDR::Device *dev = nullptr;
+    void SetUp() override { dev = SoapySDR::Device::make("driver=kc705,transport=mock,realtime=0"); }
+    void TearDown() override { SoapySDR::Device::unmake(dev); }
+};
+} // namespace
+
+TEST_F(Soapy, Identity)
+{
+    ASSERT_NE(dev, nullptr);
+    EXPECT_EQ(dev->getDriverKey(), "kc705");
+    EXPECT_EQ(dev->getNumChannels(SOAPY_SDR_RX), 2u);
+    EXPECT_EQ(dev->getNumChannels(SOAPY_SDR_TX), 2u);
+    auto hw = dev->getHardwareInfo();
+    EXPECT_EQ(hw["transport"], "mock");
+    EXPECT_EQ(hw["talise_api"], "3.6.2.1");
+    EXPECT_EQ(dev->readSensor("radio_state"), "READY");
+    EXPECT_EQ(dev->readSensor("jesd_rx_lock"), "true");
+}
+
+TEST_F(Soapy, TuneGainRate)
+{
+    dev->setFrequency(SOAPY_SDR_RX, 0, 1.8e9);
+    EXPECT_DOUBLE_EQ(dev->getFrequency(SOAPY_SDR_TX, 1), 1.8e9); // shared LO
+    dev->setGain(SOAPY_SDR_TX, 0, -10.03);
+    EXPECT_NEAR(dev->getGain(SOAPY_SDR_TX, 0), -10.05, 1e-9);
+    auto r = dev->getGainRange(SOAPY_SDR_TX, 0);
+    EXPECT_NEAR(r.minimum(), -41.95, 1e-9);
+    EXPECT_NEAR(r.maximum(), 0, 1e-9);
+    dev->setGain(SOAPY_SDR_RX, 1, -6.2);
+    EXPECT_NEAR(dev->getGain(SOAPY_SDR_RX, 1), -6.0, 1e-9);
+    auto rates = dev->listSampleRates(SOAPY_SDR_RX, 0);
+    EXPECT_EQ(rates.size(), 4u);
+    EXPECT_DOUBLE_EQ(dev->getSampleRate(SOAPY_SDR_RX, 0), 122.88e6);
+    dev->setSampleRate(SOAPY_SDR_RX, 0, 245.76e6);
+    EXPECT_DOUBLE_EQ(dev->getSampleRate(SOAPY_SDR_TX, 0), 245.76e6);
+    EXPECT_EQ(dev->readSetting("profile"), "tx245_orx245");
+    EXPECT_DOUBLE_EQ(dev->getBandwidth(SOAPY_SDR_RX, 0), 200e6);
+    EXPECT_THROW(dev->setSampleRate(SOAPY_SDR_RX, 0, 10e6), std::exception);
+    dev->setIQBalanceMode(SOAPY_SDR_RX, 1, false);
+    EXPECT_FALSE(dev->getIQBalanceMode(SOAPY_SDR_RX, 1));
+    EXPECT_TRUE(dev->getIQBalanceMode(SOAPY_SDR_RX, 0));
+    EXPECT_TRUE(dev->getDCOffsetMode(SOAPY_SDR_TX, 0));
+}
+
+TEST_F(Soapy, HardwareTime)
+{
+    dev->setHardwareTime(1000000000LL); // 1 s
+    long long t = dev->getHardwareTime();
+    EXPECT_NEAR(double(t), 1e9, 1e3);
+}
+
+TEST_F(Soapy, StreamCf32WithTone)
+{
+    dev->setFrequency(SOAPY_SDR_RX, 0, 2.4e9); // tone at +250 kHz
+    auto *s = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32, {0});
+    ASSERT_EQ(dev->activateStream(s), 0);
+    std::vector<std::complex<float>> buf(4096);
+    void *b[1] = {buf.data()};
+    int flags;
+    long long timeNs;
+    int n = dev->readStream(s, b, buf.size(), flags, timeNs, 100000);
+    ASSERT_GT(n, 1000);
+    EXPECT_TRUE(flags & SOAPY_SDR_HAS_TIME);
+    // tone frequency from phase increments: 250 kHz at 122.88 MSPS
+    double dph = 0;
+    for (int i = 1; i < n; i++) dph += std::arg(buf[size_t(i)] * std::conj(buf[size_t(i) - 1]));
+    double f = dph / (n - 1) / (2 * M_PI) * 122.88e6;
+    EXPECT_NEAR(f, 250e3, 100);
+    dev->deactivateStream(s);
+    dev->closeStream(s);
+}
+
+TEST_F(Soapy, TimedTxEndBurstStatus)
+{
+    auto *rx = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0, 1});
+    auto *tx = dev->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0});
+    EXPECT_THROW(dev->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {1}), std::exception); // one Tx stream only
+    dev->activateStream(rx);
+    dev->activateStream(tx);
+    std::vector<int16_t> w(2 * 1000, 500);
+    const void *wb[1] = {w.data()};
+    int flags = SOAPY_SDR_HAS_TIME | SOAPY_SDR_END_BURST;
+    long long when = dev->getHardwareTime() + 100000; // +100 us
+    EXPECT_EQ(dev->writeStream(tx, wb, 1000, flags, when, 100000), 1000);
+    std::vector<int16_t> a(2 * 8192), b(2 * 8192);
+    void *rb[2] = {a.data(), b.data()};
+    long long tns;
+    for (int i = 0; i < 40; i++) dev->readStream(rx, rb, 8192, flags, tns, 100000);
+    size_t mask;
+    EXPECT_EQ(dev->readStreamStatus(tx, mask, flags, tns, 100000), 0);
+    EXPECT_TRUE(flags & SOAPY_SDR_END_BURST);
+    dev->closeStream(tx);
+    dev->closeStream(rx);
+}
+
+TEST_F(Soapy, BurstSettingsWithFiles)
+{
+    char path[] = "/tmp/kc705wfXXXXXX";
+    int fd = mkstemp(path);
+    close(fd);
+    std::string wf = std::string(path) + ".cs16", cap = std::string(path) + "_cap.cs16";
+    {
+        std::ofstream f(wf, std::ios::binary);
+        for (int t = 0; t < 1000; t++)
+            for (int c = 0; c < 2; c++) {
+                int16_t iq[2] = {int16_t(t + c * 10000), int16_t(-t)};
+                f.write(reinterpret_cast<char *>(iq), 4);
+            }
+    }
+    dev->writeSetting("orx_source", "loopback");
+    dev->writeSetting("burst_load", wf);
+    dev->writeSetting("burst_capture_len", "1000");
+    dev->writeSetting("burst_trigger", "now");
+    EXPECT_EQ(dev->readSetting("burst_status"), "done");
+    dev->writeSetting("burst_capture", cap);
+    std::ifstream f(cap, std::ios::binary);
+    std::vector<int16_t> d(4000);
+    f.read(reinterpret_cast<char *>(d.data()), 8000);
+    ASSERT_EQ(f.gcount(), 8000);
+    for (int t = 0; t < 1000; t++) {
+        ASSERT_EQ(d[size_t(4 * t)], t);
+        ASSERT_EQ(d[size_t(4 * t + 2)], t + 10000);
+    }
+    std::remove(path);
+    std::remove(wf.c_str());
+    std::remove(cap.c_str());
+}
+
+TEST_F(Soapy, SpectrumModeNeedsImage) { EXPECT_THROW(dev->writeSetting("rx_mode", "spectrum"), std::exception); }

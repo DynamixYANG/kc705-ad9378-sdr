@@ -59,7 +59,7 @@
 #define KC705_OP_PROFILE_LIST 0x0050u  /* args: -; reply: count, names:str32[count] */
 #define KC705_OP_PROFILE_LOAD 0x0051u  /* args: name:str32; reply: -; job */
 #define KC705_OP_PROFILE_STORE 0x0052u  /* args: name:str32; reply: - */
-#define KC705_OP_PROFILE_INFO 0x0053u  /* args: -; reply: name:str32, sample_rate_hz, tx_bw_hz, orx_bw_hz, lane_rate_khz */
+#define KC705_OP_PROFILE_INFO 0x0053u  /* args: name:str32; reply: name:str32, sample_rate_hz, tx_bw_hz, orx_bw_hz, lane_rate_khz */
 #define KC705_OP_TEMPERATURE 0x0060u  /* args: -; reply: temp_mdegc */
 #define KC705_OP_GPIO_SET 0x0061u  /* args: mask, value; reply: - */
 #define KC705_OP_TDD_PINS 0x0062u  /* args: pa_mask, lna_mask; reply: - */

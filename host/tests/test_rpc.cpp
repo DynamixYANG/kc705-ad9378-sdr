@@ -1,0 +1,184 @@
+#include <gtest/gtest.h>
+
+#include "MockTransport.hpp"
+#include "kc705/kc705_rpc.h"
+#include "kc705/Device.hpp"
+#include "kc705/kc705_regmap.h"
+#include "kc705/kc705_rpc_ops.h"
+
+using namespace kc705;
+
+namespace {
+std::shared_ptr<sim::DeviceModel> model(bool autoInit = true)
+{
+    sim::ModelOptions o;
+    o.autoInit = autoInit;
+    return std::make_shared<sim::DeviceModel>(o);
+}
+} // namespace
+
+TEST(Rpc, BootsReady)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    EXPECT_EQ(dev.info().deviceId, KC705_DEVICE_ID);
+    EXPECT_EQ(dev.info().transport, "mock");
+    RadioStatus s = dev.rpc().status();
+    EXPECT_TRUE(s.ready);
+    EXPECT_EQ(s.step, KC705_STEP_READY);
+    EXPECT_EQ(s.jesdFlags, 3u);
+    EXPECT_EQ(dev.sampleRate(), 122880000.0);
+    uint32_t rs = dev.transport().read32(KC705_SYS_RADIO_STATE);
+    EXPECT_TRUE(rs & KC705_SYS_RADIO_STATE_READY_MASK);
+    EXPECT_EQ(dev.transport().read32(KC705_XPORT_SEL), uint32_t(KC705_TRANSPORT_PCIE));
+}
+
+TEST(Rpc, InitFromColdWithProgress)
+{
+    auto m = model(false);
+    Device dev(makeMockTransport(m));
+    EXPECT_FALSE(dev.rpc().status().ready);
+    std::vector<uint32_t> steps;
+    dev.rpc().init("tx245_orx245", 5.0, [&](uint32_t s) { steps.push_back(s); });
+    EXPECT_TRUE(dev.rpc().status().ready);
+    EXPECT_EQ(dev.sampleRate(), 245760000.0);
+    EXPECT_GE(steps.size(), 2u);
+    EXPECT_EQ(dev.rpc().profileInfo().name, "tx245_orx245");
+}
+
+TEST(Rpc, NotReadyBeforeInit)
+{
+    auto m = model(false);
+    Device dev(makeMockTransport(m));
+    try {
+        dev.rpc().setLo(KC705_LO_RF_PLL, 1000000000);
+        FAIL() << "expected NOT_READY";
+    } catch (const RpcError &e) {
+        EXPECT_EQ(e.status, KC705_RPC_ST_NOT_READY);
+    }
+}
+
+TEST(Rpc, LoGainRanges)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    auto &r = dev.rpc();
+    r.setLo(KC705_LO_RF_PLL, 3500000000ull);
+    EXPECT_EQ(r.getLo(KC705_LO_RF_PLL), 3500000000ull);
+    EXPECT_THROW(r.setLo(KC705_LO_RF_PLL, 10), RpcError);
+    r.setTxAtten(1, 12345);
+    EXPECT_EQ(r.getTxAtten(1), 12300u); // 50 mdB steps
+    r.setOrxGainIndex(0, 245);
+    auto g = r.getOrxGain(0);
+    EXPECT_EQ(g.first, 245u);
+    EXPECT_EQ(g.second, -5000);
+    Ranges rg = r.ranges();
+    EXPECT_EQ(rg.loMinHz, 75000000ull);
+    EXPECT_EQ(rg.loMaxHz, 6000000000ull);
+    EXPECT_EQ(rg.txAttenStepMdb, 50u);
+    EXPECT_THROW(r.setOrxGainIndex(0, 300), RpcError);
+}
+
+TEST(Rpc, ProfilesAndLoad)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    auto names = dev.rpc().profileList();
+    ASSERT_EQ(names.size(), 4u);
+    EXPECT_EQ(names[0], "tx122_orx122");
+    auto p = dev.rpc().profileInfo("tx491_orx491");
+    EXPECT_EQ(p.sampleRate, 491520000u);
+    EXPECT_EQ(p.laneRateKhz, 9830400u); // 9.8304 Gb/s per lane
+    dev.rpc().profileLoad("tx491_orx491");
+    EXPECT_EQ(dev.sampleRate(), 491520000.0);
+    EXPECT_THROW(dev.rpc().profileLoad("nope"), RpcError);
+}
+
+TEST(Rpc, BringUpFailureIsReported)
+{
+    auto m = model(false);
+    m->radio().fail_step = KC705_STEP_JESD_LINK;
+    m->radio().fail_code = 42;
+    Device dev(makeMockTransport(m));
+    try {
+        dev.rpc().init("", 5.0);
+        FAIL() << "expected failure";
+    } catch (const RpcError &e) {
+        EXPECT_EQ(e.code, 42u);
+    }
+    RadioStatus s = dev.rpc().status();
+    EXPECT_FALSE(s.ready);
+    EXPECT_EQ(s.errStep, KC705_STEP_JESD_LINK);
+    EXPECT_EQ(s.errCode, 42u);
+    uint32_t rs = dev.transport().read32(KC705_SYS_RADIO_STATE);
+    EXPECT_TRUE(rs & KC705_SYS_RADIO_STATE_ERROR_MASK);
+    EXPECT_EQ(rs >> 16, 42u);
+    EXPECT_THROW(dev.waitRadioReady(1.0, false), Error);
+}
+
+TEST(Rpc, BusyWhileJobRunsAndPrbs)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    // a job that has finished can still be queried after a newer job started (small result history)
+    RpcReply r = dev.rpc().call(KC705_OP_JESD_PRBS, {1, 31, 100});
+    ASSERT_EQ(r.status, KC705_RPC_ST_JOB_STARTED);
+    try {
+        dev.rpc().call(KC705_OP_CAL_RUN, {0x1});
+    } catch (const RpcError &e) {
+        EXPECT_EQ(e.status, KC705_RPC_ST_BUSY);
+    }
+    dev.rpc().waitJob(r.words[0], 2.0);
+    // while a sequence job runs, other radio calls get BUSY (drive the firmware directly to hold the job)
+    {
+        kc705_radio_sim_t radio;
+        kc705_radio_sim_init(&radio);
+        static uint32_t regs[0x10000];
+        kc705_bus_t bus{[](void *, uint32_t a) { return regs[(a / 4) & 0xFFFF]; },
+                        [](void *, uint32_t a, uint32_t v) { regs[(a / 4) & 0xFFFF] = v; }, nullptr};
+        kc705_rpc_server_t fw;
+        kc705_rpc_init(&fw, bus, &kc705_radio_sim_ops, &radio);
+        uint32_t req[10] = {KC705_OP_INIT, 8}, resp[64], n = 0;
+        kc705_rpc_handle(&fw, req, 10, resp, &n);
+        EXPECT_EQ(resp[0] & 0xFFFF, KC705_RPC_ST_JOB_STARTED);
+        uint32_t req2[3] = {KC705_OP_CAL_RUN, 1, 1};
+        kc705_rpc_handle(&fw, req2, 3, resp, &n);
+        EXPECT_EQ(resp[0] & 0xFFFF, KC705_RPC_ST_BUSY);
+        uint32_t req3[2] = {KC705_OP_VERSION, 0};
+        kc705_rpc_handle(&fw, req3, 2, resp, &n);
+        EXPECT_EQ(resp[0] & 0xFFFF, KC705_RPC_ST_OK);
+    }
+    auto errs = dev.rpc().call(KC705_OP_JESD_PRBS_RESULT).words;
+    EXPECT_EQ(errs, (std::vector<uint32_t>{0, 0, 0, 0}));
+    EXPECT_THROW(dev.rpc().call(KC705_OP_JESD_PRBS, {1, 9, 100}), RpcError); // bad order
+    EXPECT_THROW(dev.rpc().call(0x7777), RpcError);
+}
+
+TEST(Rpc, TrackCals)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    EXPECT_EQ(dev.rpc().trackCalGet(), 0xFCu);
+    EXPECT_EQ(dev.rpc().trackCalEnable(0x0C), 0x0Cu);
+    EXPECT_EQ(m->radio().track_mask, 0x0Cu);
+}
+
+TEST(Rpc, RejectsWrongImage)
+{
+    auto m = model();
+    auto t = makeMockTransport(m);
+    // a different protocol major must be refused
+    struct Bad : public Transport {
+        std::unique_ptr<Transport> in;
+        std::string kind() const override { return "mock"; }
+        uint32_t transportId() const override { return 1; }
+        std::string address() const override { return "bad"; }
+        uint32_t read32(uint32_t a) override { return a == KC705_SYS_PROTO_VERSION ? 0x00020000 : in->read32(a); }
+        void write32(uint32_t a, uint32_t v) override { in->write32(a, v); }
+        std::unique_ptr<RxLink> openRx(const StreamConfig &c) override { return in->openRx(c); }
+        std::unique_ptr<TxLink> openTx(const StreamConfig &c) override { return in->openTx(c); }
+    };
+    auto bad = std::make_unique<Bad>();
+    bad->in = std::move(t);
+    EXPECT_THROW(Device d(std::move(bad)), Error);
+}

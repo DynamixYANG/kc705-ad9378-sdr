@@ -68,6 +68,7 @@ ops:
   - {name: LOAD_GAIN_TABLE, code: 0x0034, args: [name:str32]}
   - {name: GET_RANGES,     code: 0x0035, reply: [tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb, orx_index_min, orx_index_max, orx_gain_min_mdb, orx_gain_max_mdb, lo_min_hz:u64, lo_max_hz:u64]}
   # calibration
+  # masks are Talise taliseInitCalibrations_t / taliseTrackingCalibrations_t values, passed through unchanged
   - {name: CAL_RUN,        code: 0x0040, args: [init_cal_mask], job: true}
   - {name: CAL_STATUS,     code: 0x0041, reply: [done_mask, error_mask]}
   - {name: TRACK_CAL_ENABLE, code: 0x0042, args: [track_mask], reply: [track_mask]}
@@ -76,7 +77,7 @@ ops:
   - {name: PROFILE_LIST,   code: 0x0050, reply: [count, "names:str32[count]"]}
   - {name: PROFILE_LOAD,   code: 0x0051, args: [name:str32], job: true, desc: Re-runs steps 2-8}
   - {name: PROFILE_STORE,  code: 0x0052, args: [name:str32], desc: Not implemented in v0.1}
-  - {name: PROFILE_INFO,   code: 0x0053, reply: [name:str32, sample_rate_hz, tx_bw_hz, orx_bw_hz, lane_rate_khz]}
+  - {name: PROFILE_INFO,   code: 0x0053, args: [name:str32], desc: Empty name = active profile, reply: [name:str32, sample_rate_hz, tx_bw_hz, orx_bw_hz, lane_rate_khz]}
   # monitoring / misc
   - {name: TEMPERATURE,    code: 0x0060, reply: [temp_mdegc]}
   - {name: GPIO_SET,       code: 0x0061, args: [mask, value]}
