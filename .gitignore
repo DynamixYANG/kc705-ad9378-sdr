@@ -1,0 +1,11 @@
+build/
+third_party/*
+!third_party/README.md
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+# FPGA tool output (fpga thread may extend)
+*.jou
+*.log
+.Xil/

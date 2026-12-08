@@ -1,0 +1,85 @@
+# kc705-cfgd RPC: opcodes, status codes and bring-up steps. Single source of truth.
+# Generated into common/include/kc705/kc705_rpc_ops.h and tools/kc705ctl/kc705ctl/rpc_ops.py
+# by tools/regmap/gen_regmap.py. Wire format: docs/protocol.md section 4.
+#
+# args / reply: list of 32-bit words. u64 = two words LO then HI. str32 = 8 words, NUL-padded ASCII.
+# job: true means the call returns STATUS JOB_STARTED with a job id; poll JOB_STATUS.
+
+status:
+  OK: 0x00
+  JOB_STARTED: 0x01
+  BUSY: 0x02
+  BAD_OPCODE: 0x10
+  BAD_ARG: 0x11
+  NOT_READY: 0x12
+  HW_ERROR: 0x13          # reply[0] = Talise / driver error code
+  NOT_SUPPORTED: 0x14
+  TIMEOUT: 0x15
+  NOT_FOUND: 0x16
+
+job_state:
+  RUNNING: 0
+  DONE: 1
+  FAILED: 2
+
+# RADIO_STATE.STEP values, also the order of the bring-up sequence (design doc "上电与 JESD 建链顺序")
+steps:
+  NONE: 0
+  CLOCKS: 1        # Si5324 (10GbE refclk) + AD9528 device clock / SYSREF, wait for PLL lock
+  TALISE_INIT: 2   # reset AD9378, TALISE_openHw, TALISE_initialize with profile
+  ARM_LOAD: 3      # load ARM firmware + stream processor, start ARM, verify checksum
+  RF_PLL: 4        # set RF PLL, wait for lock
+  INIT_CALS: 5     # TALISE_runInitCals (Tx + ORx related only)
+  JESD_LINK: 6     # enable FPGA rx + ORx framer, then deframer + FPGA tx, SYSREF
+  LINK_CHECK: 7    # CGS / ILAS / DATA on both sides
+  TRACK_CALS: 8    # enable tracking cals, default gains
+  READY: 9
+
+lo:
+  RF_PLL: 0        # Tx LO (and ORx LO when the profile shares it)
+  AUX_LO: 1        # ORx auxiliary LO
+
+clk_source:
+  INTERNAL: 0
+  EXTERNAL_10M: 1
+
+ops:
+  # lifecycle
+  - {name: VERSION,        code: 0x0001, reply: [fw_version, api_version, arm_version, stream_version]}
+  - {name: STATUS,         code: 0x0002, reply: [step, ready, err_step, err_code, lo_locked_mask, jesd_flags, temp_mdegc]}
+  - {name: INIT,           code: 0x0003, args: [profile:str32], job: true, desc: Full bring-up (steps 1-8); empty profile = default}
+  - {name: RESET,          code: 0x0004, desc: Hold AD9378 in reset, links down}
+  - {name: JOB_STATUS,     code: 0x0005, args: [job_id], reply: [state, step, err_code]}
+  # JESD
+  - {name: JESD_STATUS,    code: 0x0010, reply: [fpga_tx_state, fpga_rx_state, deframer_status, framer_status, lane_mask]}
+  - {name: JESD_PRBS,      code: 0x0011, args: [dir, order, duration_ms], job: true, desc: "dir 0 = Tx link, 1 = ORx link; order 7/15/31"}
+  - {name: JESD_PRBS_RESULT, code: 0x0012, reply: [lane0_errs, lane1_errs, lane2_errs, lane3_errs]}
+  - {name: JESD_RELINK,    code: 0x0013, job: true}
+  - {name: XCVR_EYESCAN,   code: 0x0014, args: [dir, lane], job: true}
+  # frequency
+  - {name: SET_LO,         code: 0x0020, args: [which, freq_hz:u64]}
+  - {name: GET_LO,         code: 0x0021, args: [which], reply: [freq_hz:u64]}
+  - {name: LO_LOCKED,      code: 0x0022, reply: [locked_mask]}
+  # gain
+  - {name: SET_TX_ATTEN,   code: 0x0030, args: [chan, atten_mdb]}
+  - {name: GET_TX_ATTEN,   code: 0x0031, args: [chan], reply: [atten_mdb]}
+  - {name: SET_ORX_GAIN,   code: 0x0032, args: [chan, gain_index]}
+  - {name: GET_ORX_GAIN,   code: 0x0033, args: [chan], reply: [gain_index, gain_mdb]}
+  - {name: LOAD_GAIN_TABLE, code: 0x0034, args: [name:str32]}
+  - {name: GET_RANGES,     code: 0x0035, reply: [tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb, orx_index_min, orx_index_max, orx_gain_min_mdb, orx_gain_max_mdb, lo_min_hz:u64, lo_max_hz:u64]}
+  # calibration
+  - {name: CAL_RUN,        code: 0x0040, args: [init_cal_mask], job: true}
+  - {name: CAL_STATUS,     code: 0x0041, reply: [done_mask, error_mask]}
+  - {name: TRACK_CAL_ENABLE, code: 0x0042, args: [track_mask], reply: [track_mask]}
+  - {name: TRACK_CAL_GET,  code: 0x0043, reply: [track_mask]}
+  # profile
+  - {name: PROFILE_LIST,   code: 0x0050, reply: [count, "names:str32[count]"]}
+  - {name: PROFILE_LOAD,   code: 0x0051, args: [name:str32], job: true, desc: Re-runs steps 2-8}
+  - {name: PROFILE_STORE,  code: 0x0052, args: [name:str32], desc: Not implemented in v0.1}
+  - {name: PROFILE_INFO,   code: 0x0053, reply: [name:str32, sample_rate_hz, tx_bw_hz, orx_bw_hz, lane_rate_khz]}
+  # monitoring / misc
+  - {name: TEMPERATURE,    code: 0x0060, reply: [temp_mdegc]}
+  - {name: GPIO_SET,       code: 0x0061, args: [mask, value]}
+  - {name: TDD_PINS,       code: 0x0062, args: [pa_mask, lna_mask]}
+  - {name: CLK_STATUS,     code: 0x0070, reply: [source, locked_mask]}
+  - {name: CLK_SELECT,     code: 0x0071, args: [source]}
