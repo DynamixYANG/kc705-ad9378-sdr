@@ -18,5 +18,12 @@ host library, SoapySDR driver and command-line config tool. Design doc:
 | `fpga/` | FPGA project (Vivado 2023.2, ADI HDL hdl_2023_r2) |
 | `scripts/fetch_deps.sh` | Fetch pinned ADI no-OS, XDMA driver, SoapySDR into `third_party/` |
 
+Build, test and usage: `docs/host.md`. Quick start without hardware:
+
+```sh
+cmake -S . -B build -G Ninja && ninja -C build && (cd build && ctest)
+SOAPY_SDR_PLUGIN_PATH=build SoapySDRUtil --probe="driver=kc705,transport=mock"
+```
+
 After editing the YAML files run `tools/regmap/gen_regmap.py .` and commit the generated files.
 See `LICENSES.md` before distributing anything that contains the Talise API.

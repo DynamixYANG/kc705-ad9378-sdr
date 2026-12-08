@@ -1,0 +1,113 @@
+# Host software: build, test, use
+
+Everything here builds and runs without hardware: an in-process mock (`transport=mock`) and a UDP
+device simulator (`kc705-sim`) model the FPGA and the kc705-cfgd firmware from the same register
+map and protocol the real image uses.
+
+## Build (Ubuntu 22.04 / 24.04)
+
+```sh
+sudo apt install build-essential cmake ninja-build python3-yaml python3-pytest \
+                 libsoapysdr-dev soapysdr-tools libgtest-dev
+cmake -S . -B build -G Ninja
+ninja -C build
+(cd build && ctest)                          # 42 C++ tests
+python3 -m pytest tools/kc705ctl/tests       # kc705ctl against kc705-sim
+sudo ninja -C build install                  # SoapySDR module + kc705-sim
+pip install ./tools/kc705ctl                 # kc705ctl command
+```
+
+To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
+
+## Device arguments (`driver=kc705,...`)
+
+| Key | Values | Meaning |
+|---|---|---|
+| `transport` | `pcie`, `sfp`, `mock`, `auto` (default) | Data/control path. Same application code for all. |
+| `dev` | `/dev/xdma0` | XDMA device prefix (PCIe) |
+| `addr` | `192.168.10.2` | FPGA IP (SFP) |
+| `ctrl_port`, `data_port` | 49705, 49706 | UDP ports (SFP / simulator) |
+| `profile` | `tx122_orx122`, `tx245_orx245`, `tx491_orx491` | Talise profile to load at open |
+| `format` | `sc16`, `sc12` | Wire format (sc12 for 2 x 491.52 MSPS over PCIe) |
+| `clock_source` | `internal`, `external` | 10 MHz reference |
+| `time_source` | `internal`, `pps` | PPS for timestamps |
+| `force` | `1` | Open even if the other transport is streaming |
+| mock only: `realtime`, `speed`, `noise_dbfs`, `tone_dbfs`, `tone_hz` | | Simulation knobs; mock defaults to the 1.92 MSPS `sim_1m92` profile in real time |
+
+RX channels 0/1 are ORx1/ORx2, TX channels 0/1 are Tx1/Tx2. Tx and ORx share the RF PLL, so tuning
+one direction tunes both. Sample rate selects a profile (and re-links JESD). TX gain is minus the
+attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
+
+## Try it without hardware
+
+```sh
+SoapySDRUtil --probe="driver=kc705,transport=mock"
+SoapySDRUtil --args="driver=kc705,transport=mock" --rate=1.92e6 --channels="0,1"
+
+build/kc705-sim &                      # pretends to be a board on 127.0.0.1:49705
+SoapySDRUtil --find="driver=kc705,addr=127.0.0.1"
+kc705ctl --addr 127.0.0.1 status
+kc705ctl --addr 127.0.0.1 lo 2.4G
+```
+
+### Gqrx (IQ mode)
+
+Device string in Gqrx's "Device string" field (gr-osmosdr Soapy source):
+
+```
+soapy=0,driver=kc705,transport=mock
+soapy=0,driver=kc705,transport=sfp,addr=192.168.10.2,profile=tx122_orx122
+```
+
+Set Gqrx's input rate to the profile rate (1.92 MSPS for the mock, 122.88 MSPS for `tx122_orx122`).
+The mock shows a CW tone at 2400.25 MHz when tuned near it. A real-time GUI cannot keep up with
+122.88 MSPS on most PCs; a decimating FPGA profile or the planned FPGA FFT spectrum mode
+(`rx_mode=spectrum`, needs an image with `SYS.CAPS.FFT`) is the route for wide-band displays.
+
+## Burst mode (DDR3)
+
+From SoapySDR (any language binding):
+
+```python
+dev.writeSetting("burst_channels", "0,1")
+dev.writeSetting("burst_load", "/path/wave.cs16")   # channel-interleaved int16 I/Q (.cf32 also accepted)
+dev.writeSetting("burst_capture_len", "100000")      # ORx samples per channel
+dev.writeSetting("burst_trigger", "now")             # or a hardware time in ns
+dev.writeSetting("burst_capture", "/path/cap.cs16")  # read back
+```
+
+From the command line:
+
+```sh
+kc705ctl burst load wave.cs16 --chans 0,1
+kc705ctl burst arm --capture 100000 [--trig TICKS] [--repeat N]
+kc705ctl burst wait
+kc705ctl burst readback cap.cs16
+```
+
+## kc705ctl
+
+`kc705ctl [--addr IP | --pcie /dev/xdma0] [--json] COMMAND`. Commands: `discover`, `info`, `status [--watch S]`,
+`reg read|write|dump`, `init [--profile]`, `reset`, `profile list|info|load`, `lo [FREQ] [--aux]`,
+`tx-atten CH [DB]`, `orx-gain CH [INDEX]`, `ranges`, `cal run|status|track`, `jesd status|prbs|relink|eyescan`,
+`temp`, `clk status|select`, `gpio`, `transport`, `time get|set [--pps]`, `burst ...`.
+`status` reads `SYS.RADIO_STATE` directly, so it shows the bring-up step and error code even when the
+firmware does not answer RPC.
+
+## Layout of libkc705 (reused by a future UHD driver)
+
+| File | Role |
+|---|---|
+| `Transport.hpp` | `Transport` (registers + packet links), PCIe / UDP / mock factories, discovery |
+| `Stream.hpp` | `RxStream` / `TxStream`: framing, seq checks, timestamps, SOB/EOB, overflow, staging |
+| `Convert.hpp` | sc16 / sc12 wire <-> CF32 / CS16 / CS12 host buffers |
+| `RpcClient.hpp` | kc705-cfgd mailbox RPC, jobs |
+| `Burst.hpp` | DDR3 burst load / arm / readback |
+| `Device.hpp` | Open + version checks + transport claim, time, stream factories |
+
+## Known gaps (to do with hardware)
+
+* PCIe path is tested only for register mmap; C2H/H2C need the XDMA driver and a real image.
+* UDP receive uses one `recv` per packet; switch to `recvmmsg` and pinned stream threads for 10GbE line rate.
+* Conversions are scalar C++ (auto-vectorised); add AVX2 kernels when profiling on the target PC.
+* `radio_talise.c` (the real firmware backend on MicroBlaze) is not written yet; see `firmware/kc705-cfgd/README.md`.

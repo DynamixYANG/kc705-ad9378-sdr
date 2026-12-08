@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kc705ctl"
+version = "0.1.0"
+description = "Configuration tool for the KC705 + AD9378 SDR (talks to kc705-cfgd over PCIe or 10GbE)"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.scripts]
+kc705ctl = "kc705ctl.cli:main"
+
+[tool.setuptools]
+packages = ["kc705ctl"]

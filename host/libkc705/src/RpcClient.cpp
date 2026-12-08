@@ -131,8 +131,8 @@ void RpcClient::waitJob(uint32_t jobId, double timeoutS, const std::function<voi
         if (state == KC705_JOB_DONE) return;
         if (state == KC705_JOB_FAILED)
             throw RpcError(KC705_OP_JOB_STATUS, KC705_RPC_ST_HW_ERROR, err,
-                           "job " + std::to_string(jobId) + " failed at step " + stepName(step) + ", error code " +
-                               std::to_string(err));
+                           "job " + std::to_string(jobId) + " failed" + (step ? " at step " + stepName(step) : std::string()) +
+                               ": " + ((err & 0x8000) ? rpcStatusName(err & 0x7FFF) : "hardware error code " + std::to_string(err)));
         if (Clock::now() > deadline) throw RpcError(KC705_OP_JOB_STATUS, KC705_RPC_ST_TIMEOUT, 0, "job timed out");
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }

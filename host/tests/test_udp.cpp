@@ -8,6 +8,7 @@
 #include <random>
 #include <thread>
 
+#include "kc705/Burst.hpp"
 #include "kc705/Device.hpp"
 #include "kc705/kc705_regmap.h"
 #include "kc705/kc705_rpc_ops.h"
@@ -110,4 +111,31 @@ TEST(Udp, NoDevice)
 {
     Args a{{"transport", "sfp"}, {"addr", "127.0.0.1"}, {"ctrl_port", "9"}, {"timeout_ms", "20"}, {"retries", "1"}};
     EXPECT_THROW(Device d(a), Error);
+}
+
+TEST(Udp, BurstOverUdp)
+{
+    SimProcess sim;
+    Device dev(sim.args());
+    dev.transport().write32(KC705_ORX_SRC, 2);
+    BurstManager b(dev.transport());
+    const size_t n = 6000; // several UDP packets
+    std::vector<int16_t> w(2 * n);
+    for (size_t i = 0; i < n; i++) {
+        w[2 * i] = int16_t(i);
+        w[2 * i + 1] = int16_t(1);
+    }
+    const void *wb[1] = {w.data()};
+    EXPECT_EQ(b.load({0}, HostFormat::CS16, wb, n), n * 4);
+    BurstArm a;
+    a.immediate = true;
+    a.captureChans = {0};
+    a.captureTimes = n;
+    b.arm(a);
+    ASSERT_TRUE(b.waitDone(2.0));
+    std::vector<int16_t> c(2 * n);
+    void *cb[1] = {c.data()};
+    uint64_t first;
+    ASSERT_EQ(b.readback(HostFormat::CS16, cb, n, first), n);
+    EXPECT_EQ(c, w);
 }

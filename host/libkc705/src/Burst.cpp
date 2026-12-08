@@ -30,6 +30,13 @@ size_t BurstManager::load(const std::vector<size_t> &chans, HostFormat hf, const
         done += size_t(r);
     }
     if (tx.flush(1000000, false) < 0) throw Error("burst load: flush failed");
+    // control and data travel separately (UDP): wait until the last packet has been accepted
+    const uint32_t lastSeq = uint32_t(tx.stats().packets - 1);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (t_.read32(KC705_TX_LAST_SEQ) != lastSeq) {
+        if (std::chrono::steady_clock::now() > deadline) throw Error("burst load: FPGA did not receive all packets");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     tx.stop();
     t_.write32(KC705_BURST_CTRL, KC705_BURST_CTRL_LOAD_DONE_MASK);
     const uint32_t loaded = t_.read32(KC705_BURST_LOADED_BYTES);

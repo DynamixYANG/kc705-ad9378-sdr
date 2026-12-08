@@ -1,0 +1,107 @@
+import json
+import struct
+
+from kc705ctl.cli import main, parse_freq
+
+
+def run(capsys, *argv):
+    rc = main(list(argv))
+    cap = capsys.readouterr()
+    return rc, cap.out, cap.err
+
+
+def js(capsys, conn, *argv):
+    rc, o, e = run(capsys, *conn, "--json", *argv)
+    assert rc == 0, e
+    return json.loads(o) if o.strip() else None
+
+
+def test_parse_freq():
+    assert parse_freq("2.4G") == 2400000000
+    assert parse_freq("915.5MHz") == 915500000
+    assert parse_freq("10k") == 10000
+    assert parse_freq("3500000000") == 3500000000
+
+
+def test_info_status(capsys, sim):
+    d = js(capsys, sim, "info")
+    assert d["protocol"] == "1.0"
+    assert d["talise_api"] == "3.6.2.1"
+    assert d["profile"] == "sim_1m92"
+    s = js(capsys, sim, "status")
+    assert s["radio"] == "READY"
+    assert s["jesd_orx"] == "linked"
+    assert s["error"] == "none"
+
+
+def test_discover(capsys, sim):
+    rc, o, _ = run(capsys, "--ctrl-port", sim[3], "--addr", "127.0.0.1", "discover")
+    assert rc == 0 and "sfp" in o and "127.0.0.1" in o
+
+
+def test_registers(capsys, sim):
+    assert run(capsys, *sim, "reg", "write", "SYS.SCRATCH", "0xC0FFEE")[0] == 0
+    r = js(capsys, sim, "reg", "read", "sys.scratch")
+    assert r["value"] == "0x00c0ffee"
+    r = js(capsys, sim, "reg", "read", "SYS.CAPS")
+    assert r["fields"]["NUM_ORX"] == 2
+    d = js(capsys, sim, "reg", "dump", "SYS")
+    assert d["SYS.DEVICE_ID"] == "0x4b373035"
+    assert run(capsys, *sim, "reg", "read", "NOPE.X")[0] == 1
+
+
+def test_lo_gain_cal(capsys, sim):
+    assert js(capsys, sim, "lo", "3.5G")["freq_hz"] == 3500000000
+    assert js(capsys, sim, "lo")["locked"] is True
+    assert js(capsys, sim, "tx-atten", "1", "7.33")["atten_db"] == 7.3
+    g = js(capsys, sim, "orx-gain", "0", "241")
+    assert g["index"] == 241 and g["gain_db"] == -7.0
+    assert js(capsys, sim, "cal", "track", "0x0c")["tracking_cals"] == "0x0000000c"
+    assert js(capsys, sim, "cal", "run", "0x400")["init_cal_errors"] == "0x00000000"
+    rc, _, err = run(capsys, *sim, "lo", "10")
+    assert rc == 1 and "BAD_ARG" in err
+
+
+def test_profiles_and_init(capsys, sim):
+    d = js(capsys, sim, "profile", "list")
+    assert "tx491_orx491" in d["profiles"] and d["active"] == "sim_1m92"
+    assert js(capsys, sim, "profile", "load", "tx122_orx122")["sample_rate"] == 122880000
+    assert js(capsys, sim, "status")["sample_rate"] == 122880000
+    assert js(capsys, sim, "init", "--profile", "sim_1m92")["status"] == "ready"
+    rc, o, _ = run(capsys, *sim, "profile", "list")
+    assert rc == 0 and "* sim_1m92" in o
+
+
+def test_jesd(capsys, sim):
+    assert js(capsys, sim, "jesd", "status")["fpga_rx"] == "DATA"
+    assert js(capsys, sim, "jesd", "prbs", "--dir", "orx", "--ms", "10") == {f"lane{i}_errors": 0 for i in range(4)}
+    rc, _, err = run(capsys, *sim, "jesd", "eyescan")
+    assert rc == 1 and "NOT_SUPPORTED" in err
+    assert js(capsys, sim, "jesd", "relink")["jesd"] == "relinked"
+
+
+def test_misc(capsys, sim):
+    assert js(capsys, sim, "temp")["temperature_c"] == 45.0
+    assert js(capsys, sim, "clk", "select", "external")["source"] == "external"
+    assert js(capsys, sim, "transport", "sfp")["transport_sel"] == "sfp"
+    t = js(capsys, sim, "time", "set", "1000000")
+    assert 1000000 <= t["ticks"] < 1000000 + 1920000
+
+
+def test_burst_roundtrip(capsys, sim, tmp_path):
+    wf = tmp_path / "w.cs16"
+    n = 2000
+    with open(wf, "wb") as f:
+        for t in range(n):
+            f.write(struct.pack("<hhhh", t, -t, 3 * t, 5))
+    assert js(capsys, sim, "reg", "write", "ORX.SRC", "2") is None  # digital loopback in the model
+    assert js(capsys, sim, "burst", "load", str(wf))["loaded_bytes"] == n * 8
+    js(capsys, sim, "burst", "arm", "--capture", str(n + 16))
+    assert js(capsys, sim, "burst", "wait")["done"] == 1
+    cap = tmp_path / "cap.cs16"
+    r = js(capsys, sim, "burst", "readback", str(cap))
+    assert r["chan_mask"] == 3 and r["format"] == "sc16"
+    data = cap.read_bytes()
+    vals = struct.unpack(f"<{len(data) // 2}h", data)
+    for t in range(n):
+        assert vals[4 * t : 4 * t + 4] == (t, -t, 3 * t, 5)
