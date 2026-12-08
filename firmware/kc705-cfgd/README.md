@@ -15,7 +15,8 @@ Still to write for the board:
    TALISE_runInitCals / TALISE_enableFramerLink / TALISE_enableDeframerLink /
    TALISE_enableTrackingCals / TALISE_setTxAttenuation / TALISE_setObsRxManualGain and the
    axi_jesd204 / axi_adxcvr drivers for the FPGA side.
-3. `main.c`: init caches/BSP, `kc705_rpc_init()`, auto `INIT` from flash config, then
+3. `main.c`: the `kc705_bus_t` read/write callbacks add `KC705_MICROBLAZE_REG_BASE` (0x7C000000) to the
+   register addresses, which are offsets as seen from PCIe / UDP. Then init caches/BSP, `kc705_rpc_init()`, auto `INIT` from flash config, then
    `for (;;) kc705_rpc_poll()`; publish FW_HEARTBEAT.
 4. Profiles: the three `talise_config.c` profiles in no-OS (`tx_bw100_ir122p88…`, `tx_bw200_ir245p76…`,
    `tx_bw400_ir491p52_rx_bw200_or245p76_orx_bw400_or491p52…`) are the starting point. The 491.52 one

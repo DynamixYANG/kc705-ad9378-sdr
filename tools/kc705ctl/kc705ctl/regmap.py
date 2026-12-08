@@ -16,6 +16,8 @@ CONST = {
     'TRANSPORT_SFP': 2,
     'FORMAT_SC16': 0,
     'FORMAT_SC12': 1,
+    'MICROBLAZE_REG_BASE': 2080374784,
+    'BURST_LEN_ALIGN': 64,
 }
 
 # name -> (address, access, reset, {field: (lo, width)})

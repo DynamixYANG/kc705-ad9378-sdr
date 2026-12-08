@@ -32,6 +32,8 @@ constants:
   TRANSPORT_SFP: 2
   FORMAT_SC16: 0
   FORMAT_SC12: 1
+  MICROBLAZE_REG_BASE: 0x7C000000  # register window on the MicroBlaze AXI map; PCIe BAR / UDP addresses are offsets from it
+  BURST_LEN_ALIGN: 64
 
 blocks:
 
@@ -227,10 +229,10 @@ blocks:
           - {name: CAPTURE,   bits: "1", desc: ORx capture to DDR3}
           - {name: IMMEDIATE, bits: "2", desc: Ignore TRIG_TIME}
       - {name: TX_BASE,       offset: 0x0C, access: rw, desc: Byte offset of Tx region in DDR3}
-      - {name: TX_LEN,        offset: 0x10, access: rw, desc: Tx waveform length in bytes (all enabled channels, multiple of 16)}
+      - {name: TX_LEN,        offset: 0x10, access: rw, desc: Tx waveform length in bytes (all enabled channels, multiple of 64)}
       - {name: TX_REPEAT,     offset: 0x14, access: rw, desc: Number of playbacks, 0 = loop until ABORT}
       - {name: ORX_BASE,      offset: 0x18, access: rw}
-      - {name: ORX_LEN,       offset: 0x1C, access: rw, desc: Capture length in bytes}
+      - {name: ORX_LEN,       offset: 0x1C, access: rw, desc: Capture length in bytes (multiple of 64)}
       - {name: TRIG_TIME_LO,  offset: 0x20, access: rw}
       - {name: TRIG_TIME_HI,  offset: 0x24, access: rw}
       - name: STATUS

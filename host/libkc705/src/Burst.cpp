@@ -8,10 +8,18 @@
 
 namespace kc705 {
 
+// DDR3 burst lengths must be multiples of 64 bytes (FPGA burst engine) and of the wire alignment.
+static size_t burstQuantum(uint8_t wf, size_t nChans)
+{
+    size_t q = 1;
+    while (wireBytes(wf, nChans, q) % 64) q++;
+    return q;
+}
+
 size_t BurstManager::load(const std::vector<size_t> &chans, HostFormat hf, const void *const *buffs, size_t nTimes, uint8_t wf)
 {
     const uint32_t ddr = t_.read32(KC705_BURST_DDR_SIZE);
-    const size_t q = wireTimeQuantum(wf, chans.size());
+    const size_t q = burstQuantum(wf, chans.size());
     const size_t padded = (nTimes + q - 1) / q * q;
     const size_t bytes = wireBytes(wf, chans.size(), padded);
     if (ddr && bytes > ddr / 2) throw Error("waveform larger than the Tx region of DDR3");
@@ -28,6 +36,11 @@ size_t BurstManager::load(const std::vector<size_t> &chans, HostFormat hf, const
         int r = tx.write(p.data(), nTimes - done, 0, 0, 1000000);
         if (r <= 0) throw Error("burst load: Tx link stalled");
         done += size_t(r);
+    }
+    if (padded > nTimes) { // zero-pad to the burst quantum
+        std::vector<uint8_t> zeros((padded - nTimes) * hostBytesPerSample(hf), 0);
+        std::vector<const void *> z(chans.size(), zeros.data());
+        if (tx.write(z.data(), padded - nTimes, 0, 0, 1000000) != int(padded - nTimes)) throw Error("burst load: Tx link stalled");
     }
     if (tx.flush(1000000, false) < 0) throw Error("burst load: flush failed");
     // control and data travel separately (UDP): wait until the last packet has been accepted
@@ -53,7 +66,7 @@ void BurstManager::arm(const BurstArm &cfg)
     if (cfg.capture) {
         uint8_t mask = 0;
         for (size_t c : cfg.captureChans) mask |= uint8_t(1u << c);
-        const size_t q = wireTimeQuantum(cfg.captureFormat, cfg.captureChans.size());
+        const size_t q = burstQuantum(cfg.captureFormat, cfg.captureChans.size());
         capTimes_ = (cfg.captureTimes + q - 1) / q * q;
         const size_t bytes = wireBytes(cfg.captureFormat, cfg.captureChans.size(), capTimes_);
         const uint32_t ddr = t_.read32(KC705_BURST_DDR_SIZE);

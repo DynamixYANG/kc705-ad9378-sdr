@@ -19,6 +19,8 @@
 #define KC705_TRANSPORT_SFP 2u
 #define KC705_FORMAT_SC16 0u
 #define KC705_FORMAT_SC12 1u
+#define KC705_MICROBLAZE_REG_BASE 2080374784u
+#define KC705_BURST_LEN_ALIGN 64u
 
 /* ---- SYS: System identification and capabilities */
 #define KC705_SYS_BASE 0x00000000u

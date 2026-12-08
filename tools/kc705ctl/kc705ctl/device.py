@@ -79,8 +79,9 @@ class Device:
     def burst_load(self, payload, chan_mask, fmt=0):
         """payload: wire-format bytes, channel-interleaved (docs/protocol.md)."""
         align = 48 if fmt == 1 else 16
-        if len(payload) % align:
-            payload += b"\0" * (align - len(payload) % align)
+        unit = 192 if fmt == 1 else 64  # DDR3 burst lengths are multiples of 64 bytes
+        if len(payload) % unit:
+            payload += b"\0" * (unit - len(payload) % unit)
         self.claim()
         self.write("TX.CHAN_MASK", chan_mask)
         self.write("TX.FORMAT", fmt)
@@ -116,7 +117,7 @@ class Device:
         if capture_samples:
             nch = bin(capture_mask).count("1")
             per = 3 * nch if capture_fmt == 1 else 4 * nch
-            q = 48 if capture_fmt == 1 else 16
+            q = 192 if capture_fmt == 1 else 64  # multiple of 64 bytes and of the sc12 group
             nbytes = (capture_samples * per + q - 1) // q * q
             ddr = self.read("BURST.DDR_SIZE")
             self.write("ORX.CHAN_MASK", capture_mask)

@@ -64,7 +64,15 @@ The mock shows a CW tone at 2400.25 MHz when tuned near it. A real-time GUI cann
 122.88 MSPS on most PCs; a decimating FPGA profile or the planned FPGA FFT spectrum mode
 (`rx_mode=spectrum`, needs an image with `SYS.CAPS.FFT`) is the route for wide-band displays.
 
+### 10GbE network setup
+
+The FPGA UDP stack has no gateway: the host NIC must be on the FPGA's subnet (`XPORT.IP_ADDR` /
+`XPORT.NETMASK`, default 192.168.10.2/24), e.g. `sudo ip addr add 192.168.10.1/24 dev enp1s0`,
+MTU 9000. DISCOVER is answered on broadcast or on the FPGA's own IP.
+
 ## Burst mode (DDR3)
+
+Waveform and capture lengths are padded with zeros to multiples of 64 bytes (FPGA burst engine).
 
 From SoapySDR (any language binding):
 
