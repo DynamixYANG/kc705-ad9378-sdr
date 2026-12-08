@@ -24,6 +24,7 @@ class Env:
             # ORx samples: every cycle, data = f(time)
             d.s_cap_data.value = m.orx_word(self.t, [0, 1])
             d.s_cap_valid.value = 1
+            d.s_cap_time.value = self.t
             await RisingEdge(d.clk)
             if d.play_active.value.is_resolvable and int(d.play_active.value) and int(d.m_play_tready.value):
                 self.play.append((self.t, int(d.m_play_tdata.value)))
@@ -128,6 +129,7 @@ async def load_play_capture_readback(dut):
     # capture: the first word in DDR3 is the ORx word of the trigger time
     cap = m.bytes_to_words(ram.read(0x10000, 2048))
     assert cap == [m.orx_word(trig + 2 * k, [0, 1]) for k in range(128)]
+    assert int(dut.cap_time.value) == trig
 
     # readback the capture region
     rb = []

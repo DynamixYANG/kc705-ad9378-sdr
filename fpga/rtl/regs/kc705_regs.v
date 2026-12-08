@@ -231,10 +231,10 @@ module kc705_regs #(
           end
           `KC705_BURST_MODE:         burst_mode <= w_data[2:0];
           `KC705_BURST_TX_BASE:      burst_tx_base <= {w_data[31:6], 6'd0};
-          `KC705_BURST_TX_LEN:       burst_tx_len <= {w_data[31:4], 4'd0};
+          `KC705_BURST_TX_LEN:       burst_tx_len <= {w_data[31:6], 6'd0};   // whole 64-byte DDR3 beats
           `KC705_BURST_TX_REPEAT:    burst_tx_repeat <= w_data;
           `KC705_BURST_ORX_BASE:     burst_orx_base <= {w_data[31:6], 6'd0};
-          `KC705_BURST_ORX_LEN:      burst_orx_len <= {w_data[31:4], 4'd0};
+          `KC705_BURST_ORX_LEN:      burst_orx_len <= {w_data[31:6], 6'd0};
           `KC705_BURST_TRIG_TIME_LO: burst_trig_time <= {trig_hi_w, w_data};
           `KC705_BURST_TRIG_TIME_HI: trig_hi_w <= w_data;
           `KC705_BURST_ERR_COUNT:    base_burst_err <= burst_errors;

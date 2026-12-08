@@ -38,6 +38,8 @@ module burst_engine #(
   // capture from ORx (valid-only)
   input  wire [127:0]  s_cap_data,
   input  wire          s_cap_valid,
+  input  wire [63:0]   s_cap_time,        // timestamp of the first sample in s_cap_data
+  output reg  [63:0]   cap_time,          // timestamp of the first captured sample (for readback)
   // readback to the ORx engine
   output wire [127:0]  m_rb_tdata,
   output wire          m_rb_tvalid,
@@ -172,11 +174,16 @@ module burst_engine #(
   assign m_rb_tdata    = rq_tdata;
   assign m_rb_tvalid   = (st == B_RB) && m_rb_room && rq_tvalid;
   wire   cap_on        = (st == B_RUN) && do_cap && (cap_cnt != cap_words);
+  // ORx words reach the engine later than the time base (which is the DAC time of play data taken
+  // now), so capture starts at the first word stamped at or after the RUN start time.
+  reg  [63:0] cap_t0;
+  wire   cap_take      = cap_on && s_cap_valid && (s_cap_time >= cap_t0);
   wire [31:0] rq_words = rq_depth_dev >> 4;
   wire [31:0] prefill  = (play_inf || play_words > PREFILL_WORDS) ? PREFILL_WORDS : play_words;
 
-  assign status = {calib_d, 3'd0, (st == B_LOAD || st == B_LOADPAD), err_l, done_l,
-                   (st == B_RUN || st == B_DRAIN), (st == B_ARMED)};
+  reg drain_load;                     // B_DRAIN after an upload (reported as LOADING, not RUNNING)
+  assign status = {calib_d, 3'd0, (st == B_LOAD || st == B_LOADPAD || (st == B_DRAIN && drain_load)), err_l,
+                   done_l, (st == B_RUN || (st == B_DRAIN && !drain_load)), (st == B_ARMED || arm_q)};
 
   always @(posedge clk) begin
     rd_start_d <= 0; rd_stop_d <= 0; wr_start_d <= 0; wr_flush_d <= 0;
@@ -185,13 +192,14 @@ module burst_engine #(
     if (rst) begin
       st <= B_IDLE; done_l <= 0; err_l <= 0; loaded_bytes <= 0; arm_q <= 0; rb_q <= 0;
     end else begin
-      if (arm) arm_q <= 1;
-      if (readback) rb_q <= 1;
+      if (arm) begin arm_q <= 1; done_l <= 0; end        // DONE refers to the latest command
+      if (readback) begin rb_q <= 1; done_l <= 0; end
       // capture words / load words into the write FIFO (one register stage)
       if (st == B_LOAD && s_load_tvalid && wq_tready) begin
         wq_tdata <= s_load_tdata; wq_tvalid <= 1; loaded_bytes <= loaded_bytes + 16;
       end
-      if (cap_on && s_cap_valid) begin
+      if (cap_take) begin
+        if (cap_cnt == 0) cap_time <= s_cap_time;
         cap_cnt <= cap_cnt + 1;
         wq_tdata <= s_cap_data; wq_tvalid <= 1;
         if (!wq_tready) begin err_pulse <= 1; err_l <= 1; end
@@ -242,6 +250,7 @@ module burst_engine #(
           end else begin
             wr_flush_d <= 1;
             wr_expect  <= (loaded_bytes + 32'd63) & ~32'd63;
+            drain_load <= 1'b1;
             st <= B_DRAIN;
           end
         end
@@ -251,14 +260,16 @@ module burst_engine #(
           if ((!do_play || rq_words >= prefill || (rq_tvalid && rq_words + 32'd16 >= prefill)) &&
               (mode[2] || time_now + 64'd2 >= trig_time)) begin
             st <= B_RUN;
+            cap_t0 <= time_now + 64'd2;
           end
         end
         B_RUN: begin
           if ((!do_play || (!play_inf && play_cnt + (play_take ? 1 : 0) >= play_words)) &&
-              (!do_cap || cap_cnt + ((cap_on && s_cap_valid) ? 1 : 0) >= cap_words)) begin
+              (!do_cap || cap_cnt + (cap_take ? 1 : 0) >= cap_words)) begin
             if (do_cap) begin
               wr_flush_d <= 1;
               wr_expect  <= {cap_words[27:0], 4'd0};
+              drain_load <= 1'b0;
               st <= B_DRAIN;
             end else begin
               done_l <= 1;

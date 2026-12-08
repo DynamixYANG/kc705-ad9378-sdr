@@ -1,0 +1,278 @@
+"""End-to-end bench for kc705_dp_core over the PCIe stream ports.
+
+Checks, with register access through AXI-Lite and packets through the XDMA AXI-ST ports:
+  * identification registers, time set
+  * ORx ramp capture: timed start, finite length, SOB/EOB, timestamps, sample values (2 and 1 channel)
+  * Tx timed burst + digital loopback: the ORx samples at time t equal the Tx samples sent for t
+  * DDR3 burst: upload over the Tx stream, triggered play + capture (loopback), readback as ORx packets
+"""
+import importlib.util
+import logging
+import random
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import RisingEdge, Timer
+from cocotbext.axi import AxiBus, AxiLiteBus, AxiLiteMaster, AxiRam
+
+import kc705model as m
+from tbutil import AXIS, ETH, FPGA, RTL, StreamSink, StreamSource, run
+
+_spec = importlib.util.spec_from_file_location("regmap", FPGA.parent / "tools/kc705ctl/kc705ctl/regmap.py")
+RM = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(RM)
+
+
+def A(name):
+    return RM.REGS[name][0]
+
+
+def ramp_sample(t):
+    return ((~t & 0xFFFF) << 16) | (t & 0xFFFF)
+
+
+def word_samples(w, nch):
+    """128-bit word -> list of (sample index within word, channel, 32-bit sample)."""
+    return [(w >> (32 * k)) & 0xFFFFFFFF for k in range(4)]
+
+
+class TB:
+    def __init__(self, dut):
+        self.dut = dut
+        cocotb.start_soon(Clock(dut.pkt_clk, 4.0, unit="ns").start())
+        cocotb.start_soon(Clock(dut.dev_clk, 4068, unit="ps").start())
+        cocotb.start_soon(Clock(dut.eth_clk, 6.4, unit="ns").start())
+        cocotb.start_soon(Clock(dut.pcie_clk, 3900, unit="ps").start())
+        cocotb.start_soon(Clock(dut.ui_clk, 5.0, unit="ns").start())
+        self.axil = AxiLiteMaster(AxiLiteBus.from_prefix(dut, "s_axil"), dut.pkt_clk, dut.pkt_rst)
+        self.ram = AxiRam(AxiBus.from_prefix(dut, "m_axi"), dut.ui_clk, dut.ui_rst, size=2 ** 20)
+        for o in (self.axil.write_if, self.axil.read_if, self.ram.write_if, self.ram.read_if):
+            o.log.setLevel(logging.WARNING)
+        dut.m_axil_awready.value = 0
+        dut.m_axil_wready.value = 0
+        dut.m_axil_bvalid.value = 0
+        dut.m_axil_arready.value = 0
+        dut.m_axil_rvalid.value = 0
+        dut.xgmii_rxd.value = 0x0707070707070707
+        dut.xgmii_rxc.value = 0xFF
+        dut.sfp_up.value = 0
+        dut.pcie_up.value = 1
+        for k in range(4):
+            getattr(dut, f"adc_data_{k}").value = 0
+        dut.dna.value = 0x1_0203_0405_0607
+        dut.pps_ext.value = 0
+        dut.calib_done.value = 1
+        self.h2c = StreamSource(dut, dut.pcie_clk, "s_h2c")
+        self.c2h = None
+        self.seq = 0
+
+    async def reset(self):
+        d = self.dut
+        for r in ("pkt_rst", "dev_rst", "eth_rst", "pcie_rst", "ui_rst"):
+            getattr(d, r).value = 1
+        await Timer(200, "ns")
+        for r in ("pkt_rst", "dev_rst", "eth_rst", "pcie_rst", "ui_rst"):
+            getattr(d, r).value = 0
+        await Timer(200, "ns")
+        self.c2h = StreamSink(d, d.pcie_clk, "m_c2h", ready_prob=0.8)
+
+    async def rd(self, name):
+        return await self.axil.read_dword(A(name))
+
+    async def wr(self, name, v):
+        await self.axil.write_dword(A(name), v & 0xFFFFFFFF)
+
+    async def wr64(self, base, v):
+        await self.wr(base + "_HI", v >> 32)
+        await self.wr(base + "_LO", v)
+
+    async def now(self):
+        lo = await self.rd("TIME.NOW_LO")
+        hi = await self.rd("TIME.NOW_HI")
+        return (hi << 32) | lo
+
+    async def packets(self, n, timeout_us=400):
+        for _ in range(int(timeout_us * 250)):
+            if len(self.c2h.packets) >= n:
+                break
+            await RisingEdge(self.dut.pkt_clk)
+        assert len(self.c2h.packets) >= n, f"got {len(self.c2h.packets)} packets, want {n}"
+        out = [self.c2h.packets.pop(0) for _ in range(n)]
+        return [(m.parse_header(m.words_to_bytes(p[:2])), p[2:]) for p in out]
+
+    async def setup_pcie(self):
+        await self.wr("XPORT.SEL", 1)
+        for _ in range(50):
+            await RisingEdge(self.dut.pkt_clk)
+        st = await self.rd("XPORT.STATUS")
+        assert (st >> 4) & 3 == 1 and st & 1, hex(st)
+
+    def send_tx(self, words, ts=None, sob=1, eob=1):
+        hdr = m.make_header(m.T_TX, self.seq, 16 * len(words), ts=ts or 0, sob=sob, eob=eob,
+                            has_time=int(ts is not None))
+        self.seq += 1
+        self.h2c.send(m.bytes_to_words(hdr) + list(words))
+
+
+def check_stream(pkts, t0, nsamp, nch, sample_fn):
+    """Concatenate a capture's packets and compare samples with sample_fn(t, ch)."""
+    assert pkts[0][0]["sob"] == 1 and pkts[-1][0]["eob"] == 1
+    assert all(h["discont"] == 0 for h, _ in pkts)
+    assert pkts[0][0]["ts"] == t0, (pkts[0][0]["ts"], t0)
+    words = []
+    for i, (h, w) in enumerate(pkts):
+        assert h["type"] == m.T_ORX and h["seq"] == i and h["length"] == 16 * len(w)
+        assert h["ts"] == t0 + len(words) * 4 // nch, (i, h["ts"], t0 + len(words) * 4 // nch)
+        words += w
+    assert len(words) * 4 // nch == nsamp, (len(words), nsamp)
+    bad = []
+    for k, w in enumerate(words):
+        for j in range(4):
+            dt, ch = (j // 2, j % 2) if nch == 2 else (j, None)
+            t = t0 + k * (4 // nch) + dt
+            s = (w >> (32 * j)) & 0xFFFFFFFF
+            e = sample_fn(t, ch)
+            if s != e and len(bad) < 8:
+                bad.append((k, j, t, hex(s), hex(e)))
+    assert not bad, bad
+
+
+@cocotb.test()
+async def test_ident_and_time(dut):
+    tb = TB(dut)
+    await tb.reset()
+    assert await tb.rd("SYS.DEVICE_ID") == RM.CONST["DEVICE_ID"]
+    assert await tb.rd("SYS.BLOCK_ID") == RM.REGS["SYS.BLOCK_ID"][2]
+    assert await tb.rd("SYS.DNA_LO") == 0x04050607
+    await tb.wr64("TIME.SET", 0x1_0000_0000)
+    await tb.wr("TIME.CTRL", 1)
+    await Timer(200, "ns")
+    t = await tb.now()
+    assert 0x1_0000_0000 < t < 0x1_0000_0000 + 1000, hex(t)
+
+
+@cocotb.test()
+async def test_orx_ramp(dut):
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    await tb.wr("ORX.SRC", 1)
+    await tb.wr("ORX.PKT_BYTES", 512)
+    for nch, mask, nsamp in ((2, 3, 1000), (1, 2, 1200)):
+        await tb.wr("ORX.CHAN_MASK", mask)
+        await tb.wr64("ORX.NUM_SAMPS", nsamp)
+        start = ((await tb.now()) + 4000) & ~3
+        await tb.wr64("ORX.START_TIME", start)
+        await tb.wr("ORX.CTRL", 0b101)                # enable | timed
+        nwords = nsamp * nch // 4
+        pkts = await tb.packets((nwords + 31) // 32)
+        dut._log.info("ramp nch=%d start=%d first ts=%d", nch, start, pkts[0][0]["ts"])
+        check_stream(pkts, start, nsamp, nch, lambda t, ch: ramp_sample(t))
+        assert (await tb.rd("ORX.STATUS")) & 2          # DONE
+        await tb.wr("ORX.CTRL", 0)
+        await Timer(500, "ns")
+        assert not tb.c2h.packets
+
+
+@cocotb.test()
+async def test_tx_loopback(dut):
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    await tb.wr("ORX.SRC", 2)
+    await tb.wr("ORX.PKT_BYTES", 1024)
+    await tb.wr("TX.CTRL", 1)
+    rng = random.Random(5)
+    T = ((await tb.now()) + 6000) & ~3
+    # Tx: 3 packets of 64 words (2 ch) = 384 samples per channel, starting at T
+    words = [rng.getrandbits(128) for _ in range(192)]
+    for i in range(3):
+        tb.send_tx(words[64 * i:64 * (i + 1)], ts=T if i == 0 else None, sob=int(i == 0), eob=int(i == 2))
+    # ORx: loopback from T - 8 for 400 samples: zeros before T, then the Tx samples
+    await tb.wr64("ORX.NUM_SAMPS", 400)
+    await tb.wr64("ORX.START_TIME", T - 8)
+    await tb.wr("ORX.CTRL", 0b101)
+
+    def tx_sample(t, ch):
+        k = t - T
+        if k < 0 or k >= 384:
+            return 0
+        return (words[k // 2] >> (32 * (2 * (k % 2) + ch))) & 0xFFFFFFFF
+    pkts = await tb.packets(4)
+    check_stream(pkts, T - 8, 400, 2, tx_sample)
+    await Timer(500, "ns")
+    assert await tb.rd("TX.EOB_ACKS") == 1
+    assert await tb.rd("TX.UNDERFLOWS") == 0 and await tb.rd("TX.LATE") == 0
+    assert await tb.rd("TX.LAST_SEQ") == 2
+
+
+@cocotb.test()
+async def test_burst_play_capture_readback(dut):
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    rng = random.Random(9)
+    wave = [rng.getrandbits(128) for _ in range(256)]          # 4 KB, 512 samples per channel
+    await tb.wr("BURST.TX_BASE", 0)
+    await tb.wr("BURST.CTRL", 1 << 2)                          # LOAD
+    await Timer(100, "ns")
+    for i in range(4):
+        tb.send_tx(wave[64 * i:64 * (i + 1)], sob=int(i == 0), eob=int(i == 3))
+    for _ in range(200):
+        if await tb.rd("TX.LAST_SEQ") == 3 and tb.h2c.idle():
+            break
+        await Timer(200, "ns")
+    await tb.wr("BURST.CTRL", 1 << 3)                          # LOAD_DONE
+    for _ in range(200):
+        if not (await tb.rd("BURST.STATUS")) & 0x10:
+            break
+        await Timer(200, "ns")
+    assert await tb.rd("BURST.LOADED_BYTES") == 4096
+    got = m.bytes_to_words(tb.ram.read(0, 4096))
+    bad = [i for i in range(256) if got[i] != wave[i]]
+    assert not bad, (len(bad), bad[:10], [hex(got[i]) for i in bad[:4]], await tb.rd('TX.FIFO_LEVEL'), await tb.rd('BURST.STATUS'))
+    # play x2 and capture 1.5x through the digital loopback, triggered at T
+    await tb.wr("ORX.SRC", 2)
+    await tb.wr("BURST.TX_LEN", 4096)
+    await tb.wr("BURST.TX_REPEAT", 2)
+    await tb.wr("BURST.ORX_BASE", 0x40000)
+    await tb.wr("BURST.ORX_LEN", 6144)
+    await tb.wr("BURST.MODE", 0b011)
+    T = ((await tb.now()) + 8000) & ~3
+    await tb.wr64("BURST.TRIG_TIME", T)
+    await tb.wr("BURST.CTRL", 1)                               # ARM
+    for _ in range(400):
+        if (await tb.rd("BURST.STATUS")) & 4:
+            break
+        await Timer(200, "ns")
+    st = await tb.rd("BURST.STATUS")
+    assert st & 4 and not st & 8, hex(st)
+    cap = m.bytes_to_words(tb.ram.read(0x40000, 6144))
+    assert cap == (wave + wave)[:384], [i for i, (a, b) in enumerate(zip(cap, wave + wave)) if a != b][:8]
+    # readback through the ORx stream: timestamps from the capture start
+    await tb.wr("ORX.PKT_BYTES", 2048)
+    await tb.wr("BURST.CTRL", 1 << 4)                          # READBACK
+    pkts = await tb.packets(3)
+    check_stream(pkts, T, 768, 2, lambda t, ch: (((wave + wave)[(t - T) // 2]) >> (32 * (2 * ((t - T) % 2) + ch)))
+                 & 0xFFFFFFFF)
+    assert await tb.rd("BURST.ERR_COUNT") == 0
+
+
+def test_dp_core():
+    E, X = ETH, AXIS
+    eth = ["eth_mac_10g_fifo", "eth_mac_10g", "axis_xgmii_rx_64", "axis_xgmii_tx_64", "lfsr", "eth_axis_rx",
+           "eth_axis_tx", "udp_complete_64", "udp_64", "udp_ip_rx_64", "udp_ip_tx_64", "ip_complete_64", "ip_64",
+           "ip_eth_rx_64", "ip_eth_tx_64", "ip_arb_mux", "arp", "arp_cache", "arp_eth_rx", "arp_eth_tx",
+           "eth_arb_mux", "udp_checksum_gen_64"]
+    axis = ["axis_async_fifo", "axis_async_fifo_adapter", "axis_adapter", "axis_fifo", "arbiter",
+            "priority_encoder", "axis_arb_mux", "sync_reset"]
+    rtl = ["kc705_dp_core.v", "regs/kc705_regs.v", "common/cdc.v", "dp/orx_packetizer.v", "dp/tx_engine.v",
+           "dp/sc12_pack.v", "dp/sc12_unpack.v", "dp/timekeeper.v", "dp/tdd_ctrl.v", "dp/credit_gen.v",
+           "dp/transport_mux.v", "dp/iq_chan.v", "burst/burst_engine.v", "burst/burst_dma.v",
+           "xport/udp_xport.v", "xport/udp_ctrl.v"]
+    run("kc705_dp_core", [RTL / f for f in rtl] + [E / f"{n}.v" for n in eth] + [X / f"{n}.v" for n in axis],
+        "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500})
+
+
+if __name__ == "__main__":
+    test_dp_core()

@@ -22,6 +22,7 @@ async def setup(dut, ready_prob=1.0):
     dut.chan_mask.value = 3
     dut.pkt_bytes.value = 1024
     dut.time_now.value = 0
+    dut.s_time.value = 0
     dut.s_data.value = 0
     dut.rst.value = 1
     dut.m_axis_tready.value = 0
@@ -38,6 +39,7 @@ async def drive_samples(dut, chans, t0=1000, gap_prob=0.0, rng=None):
     phase = 0
     while True:
         dut.time_now.value = t
+        dut.s_time.value = t
         valid = False
         if len(chans) == 2:
             valid = rng.random() >= gap_prob

@@ -1,4 +1,5 @@
 """Shared cocotb helpers: simulator runner, clock, AXI-Stream source/sink for wide buses."""
+import hashlib
 import os
 import pathlib
 import random
@@ -18,7 +19,7 @@ def run(toplevel, sources, test_module, parameters=None, includes=None, sim=None
     from cocotb_tools.runner import get_runner
     sim = sim or os.environ.get("SIM", "icarus")
     runner = get_runner(sim)
-    build_dir = FPGA / "tb" / "sim_build" / f"{toplevel}_{test_module}_{abs(hash(str(parameters))) % 10**8}"
+    build_dir = FPGA / "tb" / "sim_build" / f"{toplevel}_{test_module}_{hashlib.md5(str(parameters).encode()).hexdigest()[:8]}"
     runner.build(
         sources=[str(s) for s in sources],
         hdl_toplevel=toplevel,

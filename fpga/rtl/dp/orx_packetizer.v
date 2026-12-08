@@ -31,7 +31,8 @@ module orx_packetizer #(
   input  wire [1:0]   chan_mask,
   input  wire         fmt_sc12,
   input  wire [31:0]  pkt_bytes,
-  input  wire [63:0]  time_now,
+  input  wire [63:0]  time_now,      // time of the word arriving on the next cycle, minus 2 (start gate)
+  input  wire [63:0]  s_time,        // timestamp of the first sample in s_data
   // samples
   input  wire [127:0] s_data,
   input  wire         s_valid,
@@ -44,7 +45,8 @@ module orx_packetizer #(
   output wire         running,
   output reg          done,
   output reg          ovf_pulse,
-  output wire [31:0]  fifo_level_bytes
+  output wire [31:0]  fifo_level_bytes,
+  output wire         has_room       // a whole slot fits: lossless sources (DDR3 readback) wait on this
 );
   localparam LW = $clog2(FIFO_WORDS);
   localparam [2:0] S_IDLE = 3'd0, S_CFG = 3'd1, S_WAIT = 3'd2, S_RUN = 3'd3, S_DONE = 3'd4;
@@ -97,6 +99,7 @@ module orx_packetizer #(
   wire [31:0] this_wout     = c_sc12 ? ((this_w >> 2) * 3) : this_w;
   wire        room          = ({{(32-LW-1){1'b0}}, free_words} >= this_wout + 32'd8) && hdr_full_n;
   wire        keep_now      = at_slot_start ? room : slot_keep;
+  assign has_room = ({{(32-LW-1){1'b0}}, free_words} >= win_max + 32'd16) && hdr_full_n;
   wire        in_take_now   = keep_now;
   wire [31:0] w_next        = w_in_pkt + 32'd1;
   wire        last_total    = (c_total != 0) && (words_total + 64'd1 == c_total);
@@ -176,14 +179,14 @@ module orx_packetizer #(
             if (at_slot_start) begin
               slot_w       <= this_w;
               slot_keep    <= room;
-              slot_ts      <= ts_valid ? ts_next : time_now;
+              slot_ts      <= ts_valid ? ts_next : s_time;
               slot_discont <= discont_pending;
               if (!room) begin
                 ovf_pulse <= 1'b1;
                 discont_pending <= 1'b1;
               end
             end
-            ts_next  <= (ts_valid ? ts_next : time_now) + {60'd0, c_tpw};
+            ts_next  <= (ts_valid ? ts_next : s_time) + {60'd0, c_tpw};
             ts_valid <= 1'b1;
             words_total <= words_total + 64'd1;
             w_in_pkt <= w_next;
@@ -199,7 +202,7 @@ module orx_packetizer #(
                 hdr_push <= 1'b1;
                 hdr_word <= {2'd0, c_sc12, c_mask,
                              (at_slot_start ? discont_pending : slot_discont), eob_now, sob_pending,
-                             (at_slot_start ? (ts_valid ? ts_next : time_now) : slot_ts),
+                             (at_slot_start ? (ts_valid ? ts_next : s_time) : slot_ts),
                              (c_sc12 ? w_next * 32'd12 : w_next * 32'd16),
                              seq};
                 sob_pending <= 1'b0;
