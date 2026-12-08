@@ -20,7 +20,8 @@ module kc705_dp_core #(
   parameter [31:0] BUILD_TIME   = 32'h0000_0000,
   parameter [31:0] CAPS         = 32'h0000_221F,
   parameter        DDR_AW       = 30,
-  parameter [31:0] DDR_SIZE     = 32'h4000_0000,
+  parameter [31:0] DDR_SIZE     = 32'h3C00_0000,   // burst region size reported in BURST.DDR_SIZE
+  parameter [31:0] DDR_BASE     = 32'h0000_0000,   // AXI address of burst offset 0
   parameter [31:0] AXI_WINDOW   = 32'h7C00_0000,   // where the host register window sits on the AXI map
   parameter        TX_FIFO_WORDS  = 8192,
   parameter        ORX_FIFO_WORDS = 8192,
@@ -319,8 +320,8 @@ module kc705_dp_core #(
   burst_engine #(.AW(DDR_AW), .FIFO_BYTES(BURST_FIFO_BYTES)) u_burst (
     .clk(dev_clk), .rst(dev_rst), .time_now(time_out),
     .arm(c_arm), .abort(c_abort), .load(c_load), .load_done(c_load_done), .readback(c_readback),
-    .mode(d_b_mode), .tx_base(d_b_tx_base), .tx_len(d_b_tx_len), .tx_repeat(d_b_tx_rep),
-    .orx_base(d_b_orx_base), .orx_len(d_b_orx_len), .trig_time(d_b_trig),
+    .mode(d_b_mode), .tx_base(d_b_tx_base + DDR_BASE), .tx_len(d_b_tx_len), .tx_repeat(d_b_tx_rep),
+    .orx_base(d_b_orx_base + DDR_BASE), .orx_len(d_b_orx_len), .trig_time(d_b_trig),
     .status(b_status), .err_pulse(b_err_p), .loaded_bytes(b_loaded), .load_mode(b_load_mode),
     .s_load_tdata(tx_ld_tdata), .s_load_tvalid(tx_ld_tvalid), .s_load_tready(tx_ld_tready),
     .play_active(b_play_active), .m_play_tdata(b_play_tdata), .m_play_tready(b_play_tready),

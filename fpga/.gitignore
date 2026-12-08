@@ -1,0 +1,21 @@
+# Vivado project output (projects/*/)
+projects/*/*.cache/
+projects/*/*.data/
+projects/*/*.gen/
+projects/*/*.hw/
+projects/*/*.ip_user_files/
+projects/*/*.runs/
+projects/*/*.sdk/
+projects/*/*.sim/
+projects/*/*.srcs/
+projects/*/*.xpr
+projects/*/*.xsa
+projects/*/*.str
+projects/*/*.csv
+projects/*/mem_init_sys.txt
+projects/*/reference.dcp
+.Xil/
+# cocotb / Icarus
+tb/sim_build/
+tb/*.result.xml
+tb/results.xml
