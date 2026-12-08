@@ -25,10 +25,28 @@ def bits_range(bits):
     return hi, lo
 
 
+REG_KEYS = {"name", "offset", "access", "reset", "desc", "fields", "count", "window", "owner"}
+FIELD_KEYS = {"name", "bits", "desc"}
+BLOCK_KEYS = {"name", "base", "tag", "version", "desc", "regs"}
+OP_KEYS = {"name", "code", "args", "reply", "job", "desc"}
+
+
+def check_keys(what, d, allowed):
+    # an unquoted comma inside a flow-style desc silently becomes an extra key: refuse it
+    extra = set(d) - allowed
+    if extra:
+        raise ValueError(f"{what}: unexpected keys {sorted(extra)} (quote desc strings that contain commas)")
+
+
 def load_regmap(root):
     rm = yaml.safe_load((root / "docs/regmap/regmap.yaml").read_text())
     seen = {}
     for b in rm["blocks"]:
+        check_keys(b["name"], b, BLOCK_KEYS)
+        for r in b["regs"]:
+            check_keys(f"{b['name']}.{r['name']}", r, REG_KEYS)
+            for f in r.get("fields", []):
+                check_keys(f"{b['name']}.{r['name']}.{f['name']}", f, FIELD_KEYS)
         offs = set()
         names = set()
         for r in b["regs"]:
@@ -183,6 +201,8 @@ def main():
     root = a.root.resolve()
     rm = load_regmap(root)
     rpc = yaml.safe_load((root / "docs/regmap/rpc.yaml").read_text())
+    for op in rpc["ops"]:
+        check_keys(f"op {op['name']}", op, OP_KEYS)
     codes = [op["code"] for op in rpc["ops"]]
     if len(codes) != len(set(codes)):
         raise ValueError("duplicate RPC opcode")
