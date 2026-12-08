@@ -9,3 +9,22 @@ __pycache__/
 *.jou
 *.log
 .Xil/
+# FPGA (fpga/ext is fetched by fpga/scripts/fetch_fpga_deps.sh)
+fpga/ext/
+fpga/sim_build/
+fpga/tb/**/sim_build/
+fpga/tb/**/results.xml
+fpga/tb/**/*.vcd
+fpga/tb/**/*.fst
+fpga/projects/**/*.cache/
+fpga/projects/**/*.hw/
+fpga/projects/**/*.runs/
+fpga/projects/**/*.sim/
+fpga/projects/**/*.srcs/
+fpga/projects/**/*.gen/
+fpga/projects/**/*.ip_user_files/
+fpga/projects/**/*.xpr
+fpga/projects/**/*.sdk/
+fpga/projects/**/*.bit
+fpga/projects/**/*.xsa
+fpga/projects/**/mem_init_sys.txt
