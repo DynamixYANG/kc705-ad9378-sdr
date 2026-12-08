@@ -25,3 +25,19 @@ Still to write for the board:
 
 Licensing: the Talise API is under ADI's AD9378-AD9379 API license; keep it in this firmware only
 (see `LICENSES.md`).
+
+## Board facts from the FPGA design (fpga/README.md section 4, cc535f2)
+
+| Item | Value |
+|---|---|
+| Register window (MicroBlaze) | 0x7C000000, 128 KB; same layout as PCIe BAR0 / UDP control |
+| ADI cores | +0x10000 tx_xcvr, +0x11000 orx_xcvr, +0x12000 tx_jesd, +0x13000 orx_jesd, +0x14000 tx_tpl, +0x15000 orx_tpl |
+| axi_clkgen (device clock) | 0x43C00000, MicroBlaze only |
+| DDR3 | 0x80000000; firmware owns the first 64 MB; burst regions start at 0x84000000 (960 MB) |
+| IRQs | 12 mailbox, 13 Tx JESD, 14 ORx JESD |
+| SPI | cs0 AD9378, cs1 AD9528 |
+| GPIO | 59 AD9528 reset, 58 sysref_req, 57/56 TX1/TX2 enable, 55/54 ORx1/ORx2 enable (ORed with TDD), 53 test, 52 AD9378 reset_b, 51 gpint, 50..32 AD9378 GPIO |
+| Si5324 | must be programmed to 156.25 MHz over I2C, otherwise the SFP link stays down |
+| Lane maps | AD9378 ORx crossbar: ORx lane n -> SERDOUTn; FPGA Tx lane map {0 3 2 1} |
+
+The mailbox doorbell can use IRQ 12 instead of polling in `main.c`.
