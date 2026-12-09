@@ -12,6 +12,7 @@
 
 #include "kc705/Burst.hpp"
 #include "kc705/Device.hpp"
+#include "kc705/Link.hpp"
 
 class KC705Device : public SoapySDR::Device {
 public:
@@ -117,6 +118,7 @@ public:
 private:
     struct StreamHandle;
     void refreshProfile();
+    static unsigned popcount(uint32_t v) { return unsigned(__builtin_popcount(v)); }
     void checkChannel(const int direction, const size_t channel) const;
     uint32_t trackBit(const int direction, const size_t channel, bool iq) const;
     uint32_t orxInput() const; // ORx input feeding RX channel 0
@@ -133,6 +135,8 @@ private:
     std::vector<kc705::ProfileInfo> profiles_;
     kc705::ProfileInfo active_;
     kc705::UseCaseInfo useCase_;
+    kc705::LinkInfo link_; // host link capacity, limits continuous streaming (not DDR3 bursts)
+    std::string streamFormats(double rate, const kc705::UseCaseInfo &u) const; // "sc16,sc12", "sc12" or "" 
     std::vector<std::string> useCases_;
     double rate_ = 0;
     uint8_t wireFormat_ = 0;

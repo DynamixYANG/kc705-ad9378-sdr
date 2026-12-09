@@ -8,6 +8,7 @@ import time
 
 from . import __version__, regmap
 from .device import Device, decode_fields, reg_addr
+from . import link as link_mod
 from .rpc import STEP_NAME, RpcError, put_str32
 from .transport import TransportError, discover
 
@@ -166,11 +167,45 @@ def cmd_profile(args, dev):
         out(args, dev.rpc.profile_info())
 
 
-def _use_case_line(u, active):
+def _link(args, dev):
+    return link_mod.detect(dev.t, args.link)
+
+
+def _fmt_label(fmts):
+    return ",".join(fmts) if fmts else "burst only"
+
+
+def _use_case_stream(args, dev, u, rate=None):
+    if rate is None:
+        rate = dev.rpc.profile_info(u["profile"])["sample_rate"]
+    n_tx = bin(u["tx_mask"]).count("1")
+    return link_mod.stream_formats(_link(args, dev), rate, n_tx, 1 if u["orx_enable"] else 0)
+
+
+def cmd_link(args, dev):
+    """Host link capacity and which use case / profile / wire format combinations stream continuously."""
+    l = _link(args, dev)
+    profiles = [dev.rpc.profile_info(n) for n in dev.rpc.profile_list()]
+    table = {}
+    for n in dev.rpc.use_case_list():
+        u = dev.rpc.use_case_info(n)
+        table[n] = {p["name"]: _use_case_stream(args, dev, u, p["sample_rate"]) for p in profiles}
+    if args.json:
+        out(args, {"link": l, "stream_formats": table})
+        return
+    print(f"host link: {l['desc']} ({l['how']}), {l['bytes_per_sec'] / 1e9:.2f} GB/s per direction for samples")
+    print("continuous streaming per use case and profile (DDR3 bursts run at any rate):")
+    print(f"  {'':16}" + "".join(f"{p['name']:>16}" for p in profiles))
+    for n, row in table.items():
+        print(f"  {n:16}" + "".join(f"{_fmt_label(row[p['name']]):>16}" for p in profiles))
+
+
+def _use_case_line(u, active, stream=None):
     tx = "+".join(f"Tx{i + 1}" for i in range(2) if u["tx_mask"] & (1 << i)) or "no Tx"
     orx = ("ORx on " + ("AUX LO" if u["orx_lo"] == "aux" else "Tx LO")) if u["orx_enable"] else "no ORx"
     return (f"{'*' if u['name'] == active else ' '} {u['name']:16} {tx:8} {orx:15} profile {u['profile']:14}"
-            f" init 0x{u['init_cal_mask']:05x} track 0x{u['track_cal_mask']:02x}")
+            f" init 0x{u['init_cal_mask']:05x} track 0x{u['track_cal_mask']:02x}"
+            + ("" if stream is None else f"  stream {_fmt_label(stream)}"))
 
 
 def cmd_use_case(args, dev):
@@ -178,11 +213,14 @@ def cmd_use_case(args, dev):
     if args.op == "list":
         names = dev.rpc.use_case_list()
         active = dev.rpc.use_case_info()["name"]
+        infos = [dev.rpc.use_case_info(n) for n in names]
+        for u in infos:
+            u["stream_formats"] = _use_case_stream(args, dev, u)
         if args.json:
-            out(args, {"use_cases": [dev.rpc.use_case_info(n) for n in names], "active": active})
+            out(args, {"use_cases": infos, "active": active})
         else:
-            for n in names:
-                print(_use_case_line(dev.rpc.use_case_info(n), active))
+            for u in infos:
+                print(_use_case_line(u, active, u["stream_formats"]))
     elif args.op == "info":
         out(args, dev.rpc.use_case_info(args.name or ""))
     elif args.op == "set":
@@ -345,6 +383,8 @@ def build_parser():
     p.add_argument("--ctrl-port", type=int, default=None)
     p.add_argument("--data-port", type=int, default=None)
     p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--link", default=os.environ.get("KC705_LINK"), metavar="SPEC",
+                   help="override host link detection: pcie:<gen>:<width> or sfp:<Mb/s>")
     p.add_argument("-q", "--quiet", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -370,6 +410,7 @@ def build_parser():
     s.add_argument("op", choices=["list", "info", "load"])
     s.add_argument("name", nargs="?")
     s.add_argument("--timeout", type=float, default=120)
+    add("link", cmd_link, "host link capacity and which use cases / profiles / formats stream continuously")
     s = add("use-case", cmd_use_case, "list / show / set use case presets (re-initialises the radio)")
     s.add_argument("op", choices=["list", "info", "set"])
     s.add_argument("name", nargs="?")

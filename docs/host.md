@@ -28,6 +28,7 @@ To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
 | `addr` | `192.168.10.2` | FPGA IP (SFP) |
 | `ctrl_port`, `data_port` | 49705, 49706 | UDP ports (SFP / simulator) |
 | `profile` | `tx245_orx245`, `tx491_orx491` | Talise profile to load at open (122.88 and 307.2 MSPS do not fit the JESD lane-rate limits) |
+| `link` | `pcie:2:4`, `sfp:10000` | Override host link detection (see "Host link limits") |
 | `use_case` | see below | Use case preset, applied at open (re-initialises the radio) |
 | `orx_input` | `ORX1`, `ORX2` | ORx input of the single ORx path, applied at open |
 | `format` | `sc16`, `sc12` | Wire format (sc12 for 2 x 491.52 MSPS Tx over PCIe) |
@@ -64,6 +65,30 @@ In `fdd_2t1r_split` the AUX LO is set with the radio off. The Talise comms proto
 range in TES before relying on it, and Tx LOL / QEC tracking are off because the ARM needs the ORx and the AUX LO for them. Without an
 ORx (`tx_only`) there is no Tx tracking at all. `kc705ctl lo --aux` and Soapy RX tuning only reach the AUX LO
 in `fdd_2t1r_split`.
+
+## Host link limits
+
+At open the driver works out how much sample data the host link carries per direction:
+
+* PCIe: negotiated generation and width from `/sys/class/xdma/xdma0_user/device/current_link_{speed,width}`
+  (KC705 is Gen2; a x4 slot halves the rate). 500 MB/s per Gen2 lane, times 0.8 for XDMA overhead:
+  x8 = 3.2 GB/s, x4 = 1.6 GB/s.
+* SFP: speed of the host NIC that routes to the FPGA IP (`/sys/class/net/<if>/speed`), capped at 10 Gb/s,
+  less Ethernet / IP / UDP / packet headers: about 1.24 GB/s at 10G.
+* If it cannot be read it assumes the maximum (Gen2 x8 or 10G) and says "(assumed)"; `link=` overrides it.
+
+A continuous stream needs sample rate x channels x 4 bytes (sc16) or 3 bytes (sc12). `setupStream` refuses a
+stream that does not fit, and says what would. Profiles and use cases that cannot stream with the active use
+case are labelled "(burst only)" or "(sc12 only)" in the setting options (Soapy has no greyed-out state), and
+`readSetting("stream_formats")` gives the formats that fit now. The sensor `link_capacity` reports MB/s.
+DDR3 burst playback and capture are not limited: the link is only used to load and read back the buffers.
+`kc705ctl link` prints the whole use case x profile table; `kc705ctl --link pcie:2:4 ...` overrides detection.
+
+| Link | 2T1R 245.76 | 1T1R 245.76 | 2T1R 491.52 | 1T1R 491.52 |
+|---|---|---|---|---|
+| PCIe Gen2 x8 | sc16, sc12 | sc16, sc12 | sc12 | sc16, sc12 |
+| PCIe Gen2 x4 | sc12 | sc16, sc12 | burst only | sc12 |
+| 10GbE | burst only | sc16, sc12 | burst only | burst only |
 
 Tx and ORx share the RF PLL, so tuning one direction tunes both (except in `fdd_2t1r_split`, where RX
 tunes the AUX LO). Sample rate selects a profile (and re-links JESD). TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.

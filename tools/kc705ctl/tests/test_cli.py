@@ -132,3 +132,18 @@ def test_use_case(capsys, sim):
     js(capsys, sim, "use-case", "set", "dpd_2t1r", "--profile", "sim_1m92")
     rc, _, e = run(capsys, *sim, "lo", "1.95G", "--aux")
     assert rc != 0 and "NOT_SUPPORTED" in e
+
+
+def test_link(capsys, sim):
+    d = js(capsys, sim, "--link", "pcie:2:4", "link")
+    assert d["link"]["desc"] == "PCIe Gen2 x4" and d["link"]["bytes_per_sec"] == 1.6e9
+    t = d["stream_formats"]
+    assert t["dpd_2t1r"]["tx245_orx245"] == ["sc12"]  # 2 Tx sc16 = 1.97 GB/s
+    assert t["dpd_2t1r"]["tx491_orx491"] == []  # burst only
+    assert t["lp_1t1r"]["tx491_orx491"] == ["sc12"]
+    assert t["orx_only"]["tx245_orx245"] == ["sc16", "sc12"]
+    d = js(capsys, sim, "--link", "sfp:10000", "use-case", "list")
+    by = {u["name"]: u["stream_formats"] for u in d["use_cases"]}
+    assert by["dpd_2t1r"] == [] and by["lp_1t1r"] == ["sc16", "sc12"]
+    rc, o, _ = run(capsys, *sim, "--link", "pcie:2:8", "link")
+    assert rc == 0 and "PCIe Gen2 x8" in o and "burst only" not in o.splitlines()[0]

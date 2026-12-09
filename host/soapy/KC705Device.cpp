@@ -43,6 +43,9 @@ KC705Device::KC705Device(const SoapySDR::Kwargs &kw)
     const std::string profile = kc705::argOr(args, "profile", "");
     dev_->waitRadioReady(kc705::argDouble(args, "ready_timeout", 120.0), true, profile);
 
+    link_ = kc705::detectLink(dev_->transport(), args);
+    SoapySDR::logf(SOAPY_SDR_INFO, "KC705: host link %s, %.2f GB/s per direction for samples", link_.desc.c_str(),
+                   link_.c2hBytesPerSec / 1e9);
     numOrx_ = (info.caps & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT;
     if (numOrx_ < 1) numOrx_ = 1;
     auto &rpc = dev_->rpc();
@@ -121,6 +124,7 @@ SoapySDR::Kwargs KC705Device::getHardwareInfo() const
     }
     k["profile"] = active_.name;
     k["use_case"] = useCase_.name;
+    k["link"] = link_.desc;
     return k;
 }
 
@@ -413,7 +417,8 @@ void KC705Device::setHardwareTime(const long long timeNs, const std::string &wha
 
 std::vector<std::string> KC705Device::listSensors() const
 {
-    return {"jesd_tx_lock", "jesd_rx_lock", "lo_locked", "temperature", "radio_state", "orx_overflows", "tx_underflows", "tx_late"};
+    return {"jesd_tx_lock", "jesd_rx_lock", "lo_locked", "temperature", "radio_state", "orx_overflows", "tx_underflows", "tx_late",
+            "link_capacity"};
 }
 
 SoapySDR::ArgInfo KC705Device::getSensorInfo(const std::string &key) const
@@ -426,6 +431,11 @@ SoapySDR::ArgInfo KC705Device::getSensorInfo(const std::string &key) const
         a.type = SoapySDR::ArgInfo::FLOAT;
         a.units = "C";
     } else if (key == "radio_state") a.type = SoapySDR::ArgInfo::STRING;
+    else if (key == "link_capacity") {
+        a.type = SoapySDR::ArgInfo::FLOAT;
+        a.units = "MB/s";
+        a.description = "Sample payload the host link carries per direction (" + link_.desc + ")";
+    }
     else a.type = SoapySDR::ArgInfo::INT;
     return a;
 }
@@ -439,6 +449,7 @@ std::string KC705Device::readSensor(const std::string &key) const
         return (s.jesdFlags & (key == "jesd_tx_lock" ? 1u : 2u)) ? "true" : "false";
     }
     if (key == "lo_locked") return (dev_->rpc().status().loLockedMask & 1) ? "true" : "false";
+    if (key == "link_capacity") return std::to_string(std::lround(link_.c2hBytesPerSec / 1e6));
     if (key == "temperature") {
         char b[32];
         std::snprintf(b, sizeof(b), "%.1f", dev_->rpc().temperatureMdegc() / 1000.0);
@@ -472,11 +483,30 @@ SoapySDR::ArgInfoList KC705Device::getSettingInfo() const
         a.options = opts;
         l.push_back(a);
     };
-    std::vector<std::string> names;
-    for (auto &p : profiles_) names.push_back(p.name);
+    // Options the host link cannot stream continuously stay selectable (DDR3 bursts run at any rate) but are
+    // labelled "burst only" -- the closest Soapy has to a greyed-out entry.
+    std::vector<std::string> ucNames;
+    for (auto &n : useCases_) {
+        const auto u = dev_->rpc().useCaseInfo(n);
+        double fs = 0;
+        for (auto &p : profiles_)
+            if (p.name == u.profile) fs = p.sampleRate;
+        const std::string f = streamFormats(fs, u);
+        ucNames.push_back(n + (f.empty() ? " (burst only on " + link_.desc + ")" : f == "sc12" ? " (sc12 only)" : ""));
+    }
     add("use_case", "Use case preset: channels, ORx LO source, calibrations (re-initialises the radio)",
         SoapySDR::ArgInfo::STRING, useCase_.name, useCases_);
+    l.back().optionNames = ucNames;
+    std::vector<std::string> names, labels;
+    for (auto &p : profiles_) {
+        const std::string f = streamFormats(p.sampleRate, useCase_);
+        names.push_back(p.name);
+        labels.push_back(p.name + (f.empty() ? " (burst only)" : f == "sc12" ? " (sc12 only)" : ""));
+    }
     add("profile", "Load a Talise profile (re-links JESD)", SoapySDR::ArgInfo::STRING, active_.name, names);
+    l.back().optionNames = labels;
+    add("stream_formats", "Wire formats that stream continuously with this use case, profile and host link (read only)",
+        SoapySDR::ArgInfo::STRING, streamFormats(rate_, useCase_));
     add("burst_channels", "Tx channels of the burst waveform, e.g. 0,1", SoapySDR::ArgInfo::STRING, "0,1");
     add("burst_load", "Upload a waveform file to DDR3 (.cs16 or .cf32, channel-interleaved)", SoapySDR::ArgInfo::STRING, "");
     add("burst_repeat", "Tx playbacks per trigger (0 = loop)", SoapySDR::ArgInfo::INT, "1");
@@ -491,6 +521,16 @@ SoapySDR::ArgInfoList KC705Device::getSettingInfo() const
     for (const char *k : {"tdd_frame_len", "tdd_tx_on", "tdd_tx_off", "tdd_orx_on", "tdd_orx_off"})
         add(k, "TDD timing in samples", SoapySDR::ArgInfo::INT, "0");
     return l;
+}
+
+std::string KC705Device::streamFormats(double rate, const kc705::UseCaseInfo &u) const
+{
+    const unsigned nTx = popcount(u.txMask), nOrx = u.orxEnable ? unsigned(numOrx_) : 0u;
+    std::string out;
+    for (uint8_t f : {uint8_t(KC705_FORMAT_SC16), uint8_t(KC705_FORMAT_SC12)})
+        if (rate > 0 && kc705::streamsFit(link_, rate, nTx, nOrx, f))
+            out += out.empty() ? (f == KC705_FORMAT_SC12 ? "sc12" : "sc16") : ",sc12";
+    return out;
 }
 
 std::vector<size_t> KC705Device::parseChannels(const std::string &s) const
@@ -580,6 +620,10 @@ std::string KC705Device::readSetting(const std::string &key) const
     auto &t = dev_->transport();
     if (key == "profile") return active_.name;
     if (key == "use_case") return useCase_.name;
+    if (key == "stream_formats") {
+        const std::string f = streamFormats(rate_, useCase_);
+        return f.empty() ? "none (burst only)" : f;
+    }
     if (key == "burst_status") {
         uint32_t s = t.read32(KC705_BURST_STATUS);
         std::string r;

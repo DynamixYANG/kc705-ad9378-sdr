@@ -196,3 +196,33 @@ TEST_F(Soapy, UseCaseSetting)
     dev->writeSetting("use_case", "lp_1t1r");
     EXPECT_EQ(dev->readSetting("profile"), "tx245_orx245");
 }
+
+TEST(SoapyLink, LimitsStreamsToTheHostLink)
+{
+    SoapySDR::loadModule(KC705_MODULE_PATH);
+    // PCIe Gen2 x4: 1.6 GB/s per direction
+    auto *d = SoapySDR::Device::make("driver=kc705,transport=mock,realtime=0,link=pcie:2:4");
+    EXPECT_EQ(d->getHardwareInfo()["link"], "PCIe Gen2 x4 (set by link=)");
+    EXPECT_EQ(d->readSensor("link_capacity"), "1600");
+    EXPECT_EQ(d->readSetting("stream_formats"), "sc12"); // 2 Tx at 245.76 MSPS: sc16 needs 1.97 GB/s
+    EXPECT_THROW(d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1}), std::exception);
+    auto *tx = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1}, {{"wire_format", "sc12"}});
+    d->closeStream(tx);
+    tx = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0}); // one channel fits sc16
+    d->closeStream(tx);
+    bool labelled = false;
+    for (const auto &a : d->getSettingInfo())
+        if (a.key == "profile")
+            for (const auto &n : a.optionNames) labelled |= n == "tx491_orx491 (burst only)";
+    EXPECT_TRUE(labelled);
+    // a rate that cannot stream is still selectable for DDR3 bursts
+    d->writeSetting("profile", "tx491_orx491");
+    EXPECT_EQ(d->readSetting("stream_formats"), "none (burst only)");
+    EXPECT_THROW(d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0}), std::exception);
+    SoapySDR::Device::unmake(d);
+
+    d = SoapySDR::Device::make("driver=kc705,transport=mock,realtime=0,link=sfp:10000");
+    d->writeSetting("use_case", "lp_1t1r");
+    EXPECT_EQ(d->readSetting("stream_formats"), "sc16,sc12");
+    SoapySDR::Device::unmake(d);
+}

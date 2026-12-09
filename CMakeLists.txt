@@ -39,6 +39,7 @@ add_library(kc705 STATIC
     host/libkc705/src/Burst.cpp
     host/libkc705/src/UdpTransport.cpp
     host/libkc705/src/PcieTransport.cpp
+    host/libkc705/src/Link.cpp
     host/sim/DeviceModel.cpp
     host/sim/MockTransport.cpp)
 target_include_directories(kc705 PUBLIC host/libkc705/include common/include PRIVATE host/sim)
@@ -72,7 +73,8 @@ if(KC705_BUILD_TESTS)
             host/tests/test_stream.cpp
             host/tests/test_burst.cpp
             host/tests/test_udp.cpp
-            host/tests/test_pcie.cpp)
+            host/tests/test_pcie.cpp
+            host/tests/test_link.cpp)
         target_include_directories(kc705_tests PRIVATE host/sim)
         target_link_libraries(kc705_tests kc705 GTest::gtest_main)
         target_compile_definitions(kc705_tests PRIVATE KC705_SIM_PATH="$<TARGET_FILE:kc705-sim>")
