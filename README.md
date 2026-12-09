@@ -1,6 +1,6 @@
 # kc705-ad9378-sdr
 
-KC705 + AD9378 (Talise, 2 Tx + 2 ORx) software-defined radio: FPGA image, on-board config firmware,
+KC705 + AD9378-2 (Talise Tx: 2 Tx + 1 ORx path with 2 selectable inputs, no Rx) software-defined radio: FPGA image, on-board config firmware,
 host library, SoapySDR driver and command-line config tool. Design doc:
 "KC705 + AD9378 SoapySDR 驱动完整方案".
 
@@ -9,6 +9,7 @@ host library, SoapySDR driver and command-line config tool. Design doc:
 | `docs/regmap/regmap.yaml` | Register map, **single source of truth** for host, firmware and FPGA |
 | `docs/regmap/rpc.yaml` | kc705-cfgd RPC opcodes, status codes, bring-up steps |
 | `docs/protocol.md` | Packet header, UDP control protocol, mailbox RPC |
+| `docs/ad9378-2_review.md` | Design check against the AD9378-2 datasheet, Talise user guide and the AD9378-2CE01B card schematic |
 | `common/include/kc705/` | C headers shared by host and MicroBlaze firmware (regmap/RPC ones are generated) |
 | `host/libkc705/` | Transport abstraction (PCIe / UDP / mock), packet codec, sample conversion, RPC client, burst manager |
 | `host/soapy/` | SoapySDR module `driver=kc705` |

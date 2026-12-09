@@ -216,4 +216,4 @@ foreach space [list [get_bd_addr_spaces sys_mb/Data] \
 ad_ip_parameter axi_sysid_0 CONFIG.ROM_ADDR_BITS 9
 ad_ip_parameter rom_sys_0 CONFIG.PATH_TO_FILE "$mem_init_sys_file_path/mem_init_sys.txt"
 ad_ip_parameter rom_sys_0 CONFIG.ROM_ADDR_BITS 9
-sysid_gen_sys_init_file "TX:M=4 L=4 S=1 ORX:M=4 L=4 S=1 XDMA=GEN2X8 SFP=10GBASE-R"
+sysid_gen_sys_init_file "TX:M=4 L=4 S=1 ORX:M=2 L=2 S=1 XDMA=GEN2X8 SFP=10GBASE-R"

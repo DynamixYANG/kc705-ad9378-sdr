@@ -30,7 +30,7 @@ DeviceModel::DeviceModel(const ModelOptions &opt) : opt_(opt), mbox_(1024, 0)
     uint32_t caps = opt_.caps;
     if (!caps)
         caps = KC705_SYS_CAPS_PCIE_MASK | KC705_SYS_CAPS_SFP_MASK | KC705_SYS_CAPS_DDR3_MASK | KC705_SYS_CAPS_SC12_MASK |
-               KC705_SYS_CAPS_TDD_MASK | (2u << KC705_SYS_CAPS_NUM_TX_SHIFT) | (2u << KC705_SYS_CAPS_NUM_ORX_SHIFT);
+               KC705_SYS_CAPS_TDD_MASK | (2u << KC705_SYS_CAPS_NUM_TX_SHIFT) | (uint32_t(opt_.numOrx ? opt_.numOrx : 1) << KC705_SYS_CAPS_NUM_ORX_SHIFT);
     reg(KC705_SYS_FPGA_VERSION) = 0x00010000; // 0.1.0
     reg(KC705_SYS_GIT_HASH) = 0x00517000;
     reg(KC705_SYS_BUILD_TIME) = 1796774400;
@@ -179,6 +179,12 @@ void DeviceModel::write32(uint32_t addr, uint32_t v)
     }
 
     switch (addr) {
+    case KC705_ORX_CHAN_MASK: {
+        // as kc705_regs.v: only the ORx slots that exist (SYS.CAPS.NUM_ORX) stick
+        const uint32_t n = (readRaw(KC705_SYS_CAPS) & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT;
+        writeRaw(addr, v & (n >= 2 ? 3u : 1u));
+        return;
+    }
     case KC705_XPORT_SEL:
         if (orxOn_ || txOn_) return; // takes effect only while stopped
         writeRaw(addr, v & 3);
@@ -268,6 +274,11 @@ bool DeviceModel::txSample(unsigned ch, uint64_t t, int16_t &i, int16_t &q)
     return true;
 }
 
+unsigned DeviceModel::numOrxStreams() const
+{
+    return (regs_.at(KC705_SYS_CAPS) & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT;
+}
+
 void DeviceModel::genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<int16_t> *out)
 {
     const double fs = sampleRate();
@@ -275,8 +286,11 @@ void DeviceModel::genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<in
     for (unsigned ch = 0; ch < 2; ch++) {
         if (!(mask & (1u << ch))) continue;
         out[ch].assign(2 * n, 0);
-        const double gainLin = std::pow(10.0, kc705_radio_sim_orx_gain_mdb(radio_.orx_index[ch]) / 20000.0);
-        const double txLin = std::pow(10.0, (opt_.loopbackDb - radio_.tx_atten_mdb[ch] / 1000.0) / 20.0) * gainLin;
+        // RF input behind this ORx slot: with one ORx stream (AD9378-2) it is the selected ORx1/ORx2 input,
+        // which the model couples to the Tx of the same number
+        const unsigned in = numOrxStreams() >= 2 ? ch : (radio_.orx_input & 1u);
+        const double gainLin = std::pow(10.0, kc705_radio_sim_orx_gain_mdb(radio_.orx_index[in]) / 20000.0);
+        const double txLin = std::pow(10.0, (opt_.loopbackDb - radio_.tx_atten_mdb[in] / 1000.0) / 20.0) * gainLin;
         const double amp = std::pow(10.0, opt_.toneDbfs / 20.0) * 32767.0 * gainLin;
         const double noiseAmp = opt_.noiseDbfs <= -150 ? 0.0 : std::pow(10.0, opt_.noiseDbfs / 20.0) * 32767.0;
         const double off = opt_.toneRfHz - double(radio_.lo_hz[0]);
@@ -299,11 +313,11 @@ void DeviceModel::genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<in
                 break;
             default: // RF model
                 if (toneOn) {
-                    const double ph = std::fmod(w * double(t), 2 * kPi) + (ch ? kPi / 2 : 0);
+                    const double ph = std::fmod(w * double(t), 2 * kPi) + (in ? kPi / 2 : 0);
                     I = amp * std::cos(ph);
                     Q = amp * std::sin(ph);
                 }
-                if (txSample(ch, t, ti, tq)) {
+                if (txSample(in, t, ti, tq)) {
                     I += ti * txLin;
                     Q += tq * txLin;
                 }

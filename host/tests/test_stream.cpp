@@ -10,8 +10,15 @@
 using namespace kc705;
 
 namespace {
+// The stream engine and wire format handle two ORx slots; the AD9378-2 image enables one (see test_rpc).
+sim::ModelOptions twoOrx()
+{
+    sim::ModelOptions o;
+    o.numOrx = 2;
+    return o;
+}
 struct Fixture : public ::testing::Test {
-    std::shared_ptr<sim::DeviceModel> m = std::make_shared<sim::DeviceModel>(sim::ModelOptions{});
+    std::shared_ptr<sim::DeviceModel> m = std::make_shared<sim::DeviceModel>(twoOrx());
     Device dev{makeMockTransport(m)};
 };
 } // namespace

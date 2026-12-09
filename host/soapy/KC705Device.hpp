@@ -119,6 +119,7 @@ private:
     void refreshProfile();
     void checkChannel(const int direction, const size_t channel) const;
     uint32_t trackBit(const int direction, const size_t channel, bool iq) const;
+    uint32_t orxInput() const; // ORx input feeding RX channel 0
     void setTrack(uint32_t bit, bool on);
     void burstLoadFile(const std::string &path);
     void burstCaptureFile(const std::string &path);
@@ -128,6 +129,7 @@ private:
     std::unique_ptr<kc705::Device> dev_;
     std::unique_ptr<kc705::BurstManager> burst_;
     kc705::Ranges ranges_;
+    size_t numOrx_ = 1; // SYS.CAPS.NUM_ORX: ORx streams (1 on the AD9378-2)
     std::vector<kc705::ProfileInfo> profiles_;
     kc705::ProfileInfo active_;
     double rate_ = 0;

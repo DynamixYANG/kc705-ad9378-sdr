@@ -18,7 +18,7 @@ module kc705_dp_core #(
   parameter [31:0] FPGA_VERSION = 32'h00_01_0000,
   parameter [31:0] GIT_HASH     = 32'h0000_0000,
   parameter [31:0] BUILD_TIME   = 32'h0000_0000,
-  parameter [31:0] CAPS         = 32'h0000_221F,
+  parameter [31:0] CAPS         = 32'h0000_121F,   // 1 ORx, 2 Tx, TDD|SC12|DDR3|SFP|PCIE
   parameter        DDR_AW       = 30,
   parameter [31:0] DDR_SIZE     = 32'h3C00_0000,   // burst region size reported in BURST.DDR_SIZE
   parameter [31:0] DDR_BASE     = 32'h0000_0000,   // AXI address of burst offset 0

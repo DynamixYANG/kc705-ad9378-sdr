@@ -28,7 +28,8 @@ struct SimProcess {
         pid = fork();
         if (pid == 0) {
             std::string c = "--ctrl_port=" + std::to_string(ctrl), d = "--data_port=" + std::to_string(data);
-            execl(KC705_SIM_PATH, "kc705-sim", c.c_str(), d.c_str(), "--profile=sim_1m92", "--speed=4", (char *)nullptr);
+            execl(KC705_SIM_PATH, "kc705-sim", c.c_str(), d.c_str(), "--profile=sim_1m92", "--speed=4", "--num_orx=2",
+                  (char *)nullptr); // 2-slot engine; AD9378-2 images have one ORx stream
             _exit(127);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(300));

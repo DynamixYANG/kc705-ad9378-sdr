@@ -62,7 +62,7 @@ blocks:
           - {name: TDD,      bits: "4",  desc: "TDD controller present"}
           - {name: FFT,      bits: "5",  desc: "FPGA spectrum (FFT) mode present"}
           - {name: NUM_TX,   bits: "11:8",  desc: "Number of Tx channels"}
-          - {name: NUM_ORX,  bits: "15:12", desc: "Number of ORx channels"}
+          - {name: NUM_ORX,  bits: "15:12", desc: "Number of ORx streams (1: the AD9378-2 runs one ORx path, input chosen with RPC ORX_SELECT)"}
       - {name: DNA_LO,        offset: 0x20, access: ro, desc: "Device DNA bits 31:0 (used as serial)"}
       - {name: DNA_HI,        offset: 0x24, access: ro, desc: "Device DNA bits 56:32"}
       - {name: SAMPLE_RATE,   offset: 0x28, access: rw, owner: fw, desc: "Current JESD sample rate in Hz, written by kc705-cfgd after profile load"}
@@ -182,7 +182,7 @@ blocks:
           - {name: ENABLE, bits: "0", desc: "Run the stream engine"}
           - {name: FLUSH,  bits: "1", desc: "Drop FIFO contents (self clearing)"}
           - {name: TIMED,  bits: "2", desc: "Start at START_TIME instead of immediately"}
-      - {name: CHAN_MASK,     offset: 0x08, access: rw, reset: 0x3}
+      - {name: CHAN_MASK,     offset: 0x08, access: rw, reset: 0x1, desc: "ORx stream slots; only bits below SYS.CAPS.NUM_ORX stick (bit 0 on AD9378-2)"}
       - {name: FORMAT,        offset: 0x0C, access: rw, reset: 0}
       - name: STATUS
         offset: 0x10

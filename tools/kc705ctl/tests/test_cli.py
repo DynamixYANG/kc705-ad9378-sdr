@@ -26,7 +26,7 @@ def test_parse_freq():
 def test_info_status(capsys, sim):
     d = js(capsys, sim, "info")
     assert d["protocol"] == "1.0"
-    assert d["talise_api"] == "3.6.2.1"
+    assert d["talise_api"] == "0.0.0.0"  # the simulator reports no Talise API
     assert d["profile"] == "sim_1m92"
     s = js(capsys, sim, "status")
     assert s["radio"] == "READY"
@@ -44,7 +44,7 @@ def test_registers(capsys, sim):
     r = js(capsys, sim, "reg", "read", "sys.scratch")
     assert r["value"] == "0x00c0ffee"
     r = js(capsys, sim, "reg", "read", "SYS.CAPS")
-    assert r["fields"]["NUM_ORX"] == 2
+    assert r["fields"]["NUM_ORX"] == 1  # AD9378-2: one ORx path
     d = js(capsys, sim, "reg", "dump", "SYS")
     assert d["SYS.DEVICE_ID"] == "0x4b373035"
     assert run(capsys, *sim, "reg", "read", "NOPE.X")[0] == 1
@@ -65,8 +65,9 @@ def test_lo_gain_cal(capsys, sim):
 def test_profiles_and_init(capsys, sim):
     d = js(capsys, sim, "profile", "list")
     assert "tx491_orx491" in d["profiles"] and d["active"] == "sim_1m92"
-    assert js(capsys, sim, "profile", "load", "tx122_orx122")["sample_rate"] == 122880000
-    assert js(capsys, sim, "status")["sample_rate"] == 122880000
+    assert "tx122_orx122" not in d["profiles"]
+    assert js(capsys, sim, "profile", "load", "tx245_orx245")["sample_rate"] == 245760000
+    assert js(capsys, sim, "status")["sample_rate"] == 245760000
     assert js(capsys, sim, "init", "--profile", "sim_1m92")["status"] == "ready"
     rc, o, _ = run(capsys, *sim, "profile", "list")
     assert rc == 0 and "* sim_1m92" in o
@@ -100,8 +101,19 @@ def test_burst_roundtrip(capsys, sim, tmp_path):
     assert js(capsys, sim, "burst", "wait")["done"] == 1
     cap = tmp_path / "cap.cs16"
     r = js(capsys, sim, "burst", "readback", str(cap))
-    assert r["chan_mask"] == 3 and r["format"] == "sc16"
+    assert r["chan_mask"] == 1 and r["format"] == "sc16"  # one ORx stream: loopback of Tx1
     data = cap.read_bytes()
     vals = struct.unpack(f"<{len(data) // 2}h", data)
     for t in range(n):
-        assert vals[4 * t : 4 * t + 4] == (t, -t, 3 * t, 5)
+        assert vals[2 * t : 2 * t + 2] == (t, -t)
+
+
+def test_orx_input(capsys, sim):
+    d = js(capsys, sim, "orx-input")
+    assert d == {"orx_input": 1, "live_switch": True}
+    assert js(capsys, sim, "orx-input", "2")["orx_input"] == 2
+    js(capsys, sim, "profile", "load", "tx491_orx491")
+    d = js(capsys, sim, "orx-input")
+    assert d == {"orx_input": 2, "live_switch": False}
+    assert js(capsys, sim, "orx-input", "1")["orx_input"] == 1
+    assert js(capsys, sim, "status")["radio"] == "READY"

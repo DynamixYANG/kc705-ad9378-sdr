@@ -271,7 +271,10 @@ def test_dp_core():
            "dp/transport_mux.v", "dp/iq_chan.v", "burst/burst_engine.v", "burst/burst_dma.v",
            "xport/udp_xport.v", "xport/udp_ctrl.v"]
     run("kc705_dp_core", [RTL / f for f in rtl] + [E / f"{n}.v" for n in eth] + [X / f"{n}.v" for n in axis],
-        "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500})
+        "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500,
+                                    # 2 ORx slots to exercise the generic packer; the AD9378-2 image uses
+                                    # the default CAPS (1 ORx stream), covered by test_kc705_regs
+                                    "CAPS": 0x0000221F})
 
 
 if __name__ == "__main__":

@@ -43,7 +43,11 @@ KC705Device::KC705Device(const SoapySDR::Kwargs &kw)
     const std::string profile = kc705::argOr(args, "profile", "");
     dev_->waitRadioReady(kc705::argDouble(args, "ready_timeout", 120.0), true, profile);
 
+    numOrx_ = (info.caps & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT;
+    if (numOrx_ < 1) numOrx_ = 1;
     auto &rpc = dev_->rpc();
+    const std::string orxIn = kc705::argOr(args, "orx_input", "");
+    if (!orxIn.empty()) rpc.orxSelect(orxIn == "ORX2" || orxIn == "2" ? 1u : 0u);
     ranges_ = rpc.ranges();
     for (const auto &name : rpc.profileList()) profiles_.push_back(rpc.profileInfo(name));
     refreshProfile();
@@ -72,9 +76,12 @@ void KC705Device::refreshProfile()
 
 void KC705Device::checkChannel(const int direction, const size_t channel) const
 {
-    (void)direction;
-    if (channel > 1) throw std::runtime_error("KC705: channel " + std::to_string(channel) + " out of range (0-1)");
+    const size_t n = getNumChannels(direction);
+    if (channel >= n)
+        throw std::runtime_error("KC705: channel " + std::to_string(channel) + " out of range (0-" + std::to_string(n - 1) + ")");
 }
+
+uint32_t KC705Device::orxInput() const { return dev_->rpc().orxInput().first; }
 
 // ------------------------------------------------------------------------------------------- identification
 
@@ -109,21 +116,42 @@ SoapySDR::Kwargs KC705Device::getHardwareInfo() const
     return k;
 }
 
-size_t KC705Device::getNumChannels(const int) const { return 2; }
+// TX: Tx1, Tx2. RX: one stream per ORx path; the AD9378-2 has one ORx path whose input (ORX1 / ORX2) is the
+// RX antenna.
+size_t KC705Device::getNumChannels(const int direction) const { return direction == SOAPY_SDR_TX ? 2 : numOrx_; }
 bool KC705Device::getFullDuplex(const int, const size_t) const { return true; }
 
 // ------------------------------------------------------------------------------------------- antennas
 
 std::vector<std::string> KC705Device::listAntennas(const int direction, const size_t) const
 {
-    return {direction == SOAPY_SDR_TX ? "TX" : "ORX"};
+    if (direction == SOAPY_SDR_TX) return {"TX"};
+    return {"ORX1", "ORX2"};
 }
 void KC705Device::setAntenna(const int direction, const size_t channel, const std::string &name)
 {
+    std::lock_guard<std::recursive_mutex> g(mu_);
     checkChannel(direction, channel);
-    if (name != getAntenna(direction, channel)) throw std::runtime_error("KC705: no antenna " + name);
+    if (direction == SOAPY_SDR_TX) {
+        if (name != "TX") throw std::runtime_error("KC705: no antenna " + name);
+        return;
+    }
+    if (name != "ORX1" && name != "ORX2") throw std::runtime_error("KC705: no antenna " + name + " (ORX1 or ORX2)");
+    const uint32_t in = name == "ORX2" ? 1u : 0u;
+    const auto cur = dev_->rpc().orxInput();
+    if (cur.first == in) return;
+    // above 200 MHz ORx bandwidth the input is fixed at init: switching re-initialises the radio
+    if (!cur.second && (rxStream_ || txStream_))
+        throw std::runtime_error("KC705: close streams first; this profile re-initialises the radio to change the ORx input");
+    dev_->rpc().orxSelect(in);
 }
-std::string KC705Device::getAntenna(const int direction, const size_t) const { return direction == SOAPY_SDR_TX ? "TX" : "ORX"; }
+std::string KC705Device::getAntenna(const int direction, const size_t channel) const
+{
+    std::lock_guard<std::recursive_mutex> g(mu_);
+    checkChannel(direction, channel);
+    if (direction == SOAPY_SDR_TX) return "TX";
+    return orxInput() ? "ORX2" : "ORX1";
+}
 
 // ------------------------------------------------------------------------------------------- corrections
 
@@ -131,7 +159,7 @@ uint32_t KC705Device::trackBit(const int direction, const size_t channel, bool i
 {
     checkChannel(direction, channel);
     if (direction == SOAPY_SDR_TX) return (iq ? kTrackTx1Qec : kTrackTx1Lol) << channel;
-    return iq ? (kTrackOrx1Qec << channel) : 0;
+    return iq ? (kTrackOrx1Qec << orxInput()) : 0;
 }
 
 void KC705Device::setTrack(uint32_t bit, bool on)
@@ -190,7 +218,7 @@ void KC705Device::setGain(const int direction, const size_t channel, const doubl
         const double span = double(ranges_.orxIndexMax - ranges_.orxIndexMin);
         const double perIndex = span > 0 ? (maxDb - minDb) / span : 1.0;
         long idx = long(ranges_.orxIndexMax) - std::lround((maxDb - v) / perIndex);
-        dev_->rpc().setOrxGainIndex(uint32_t(channel), uint32_t(std::max<long>(ranges_.orxIndexMin, idx)));
+        dev_->rpc().setOrxGainIndex(orxInput(), uint32_t(std::max<long>(ranges_.orxIndexMin, idx)));
     }
 }
 
@@ -204,7 +232,7 @@ double KC705Device::getGain(const int direction, const size_t channel) const
     checkChannel(direction, channel);
     std::lock_guard<std::recursive_mutex> g(mu_);
     if (direction == SOAPY_SDR_TX) return -double(dev_->rpc().getTxAtten(uint32_t(channel))) / 1000.0;
-    return dev_->rpc().getOrxGain(uint32_t(channel)).second / 1000.0;
+    return dev_->rpc().getOrxGain(orxInput()).second / 1000.0;
 }
 
 double KC705Device::getGain(const int direction, const size_t channel, const std::string &) const
@@ -436,7 +464,7 @@ SoapySDR::ArgInfoList KC705Device::getSettingInfo() const
     add("burst_channels", "Tx channels of the burst waveform, e.g. 0,1", SoapySDR::ArgInfo::STRING, "0,1");
     add("burst_load", "Upload a waveform file to DDR3 (.cs16 or .cf32, channel-interleaved)", SoapySDR::ArgInfo::STRING, "");
     add("burst_repeat", "Tx playbacks per trigger (0 = loop)", SoapySDR::ArgInfo::INT, "1");
-    add("burst_capture_len", "ORx samples per channel to capture into DDR3 (0 = no capture)", SoapySDR::ArgInfo::INT, "0");
+    add("burst_capture_len", "ORx samples to capture into DDR3 (0 = no capture)", SoapySDR::ArgInfo::INT, "0");
     add("burst_trigger", "Start playback + capture: 'now' or a hardware time in ns", SoapySDR::ArgInfo::STRING, "");
     add("burst_capture", "Read the capture back into a file (.cs16 or .cf32)", SoapySDR::ArgInfo::STRING, "");
     add("cal_run", "Run Talise init calibrations with this mask (hex)", SoapySDR::ArgInfo::STRING, "");
@@ -495,7 +523,8 @@ void KC705Device::writeSetting(const std::string &key, const std::string &value)
         a.play = t.read32(KC705_BURST_TX_LEN) != 0;
         a.capture = burstCaptureLen_ > 0;
         a.captureTimes = burstCaptureLen_;
-        a.captureChans = {0, 1};
+        a.captureChans.clear();
+        for (size_t c = 0; c < numOrx_; c++) a.captureChans.push_back(c);
         a.repeat = burstRepeat_;
         a.immediate = value == "now" || value.empty();
         if (!a.immediate) a.trigTicks = uint64_t(SoapySDR::timeNsToTicks(std::stoll(value), rate_));
@@ -588,7 +617,7 @@ void KC705Device::burstCaptureFile(const std::string &path)
     const auto hf = fileFormat(path);
     if (!burstCaptureLen_) throw std::runtime_error("KC705: set burst_capture_len and trigger first");
     if (!burst_->waitDone(10.0)) throw std::runtime_error("KC705: burst not done");
-    const size_t nCh = 2, bps = kc705::hostBytesPerSample(hf), n = burstCaptureLen_ + 64;
+    const size_t nCh = numOrx_, bps = kc705::hostBytesPerSample(hf), n = burstCaptureLen_ + 64;
     std::vector<std::vector<uint8_t>> chans(nCh, std::vector<uint8_t>(n * bps));
     std::vector<void *> p;
     for (auto &c : chans) p.push_back(c.data());
@@ -597,7 +626,8 @@ void KC705Device::burstCaptureFile(const std::string &path)
     std::ofstream f(path, std::ios::binary);
     for (size_t t = 0; t < got; t++)
         for (size_t c = 0; c < nCh; c++) f.write(reinterpret_cast<const char *>(&chans[c][t * bps]), std::streamsize(bps));
-    SoapySDR::logf(SOAPY_SDR_INFO, "KC705: wrote %zu samples x 2 channels from time %llu to %s", got, (unsigned long long)first, path.c_str());
+    SoapySDR::logf(SOAPY_SDR_INFO, "KC705: wrote %zu samples x %zu channel(s) from time %llu to %s", got, nCh, (unsigned long long)first,
+                   path.c_str());
 }
 
 // ------------------------------------------------------------------------------------------- registers

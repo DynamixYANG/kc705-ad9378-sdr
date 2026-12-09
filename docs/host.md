@@ -27,22 +27,30 @@ To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
 | `dev` | `/dev/xdma0` | XDMA device prefix (PCIe) |
 | `addr` | `192.168.10.2` | FPGA IP (SFP) |
 | `ctrl_port`, `data_port` | 49705, 49706 | UDP ports (SFP / simulator) |
-| `profile` | `tx122_orx122`, `tx245_orx245`, `tx491_orx491` | Talise profile to load at open |
-| `format` | `sc16`, `sc12` | Wire format (sc12 for 2 x 491.52 MSPS over PCIe) |
+| `profile` | `tx245_orx245`, `tx491_orx491` | Talise profile to load at open (122.88 and 307.2 MSPS do not fit the JESD lane-rate limits) |
+| `orx_input` | `ORX1`, `ORX2` | ORx input of the single ORx path, applied at open |
+| `format` | `sc16`, `sc12` | Wire format (sc12 for 2 x 491.52 MSPS Tx over PCIe) |
 | `clock_source` | `internal`, `external` | 10 MHz reference |
 | `time_source` | `internal`, `pps` | PPS for timestamps |
 | `force` | `1` | Open even if the other transport is streaming |
-| mock only: `realtime`, `speed`, `noise_dbfs`, `tone_dbfs`, `tone_hz` | | Simulation knobs; mock defaults to the 1.92 MSPS `sim_1m92` profile in real time |
+| mock only: `realtime`, `speed`, `noise_dbfs`, `tone_dbfs`, `tone_hz`, `num_orx` | | Simulation knobs; mock defaults to the 1.92 MSPS `sim_1m92` profile in real time |
 
-RX channels 0/1 are ORx1/ORx2, TX channels 0/1 are Tx1/Tx2. Tx and ORx share the RF PLL, so tuning
-one direction tunes both. Sample rate selects a profile (and re-links JESD). TX gain is minus the
-attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
+TX channels 0/1 are Tx1/Tx2. There is **one RX channel**: the AD9378-2 has two ORx inputs but only one
+ORx path runs at a time (Talise User Guide v4.11, p.7 and p.262). The input is the RX antenna,
+`ORX1` or `ORX2` (`setAntenna`, `kc705ctl orx-input 1|2`). Up to 200 MHz ORx bandwidth (`tx245_orx245`)
+it switches live; above that (`tx491_orx491`, 450 MHz) the input is fixed at init (p.222), so changing
+it re-initialises the radio and is refused while streams are open. RX gain and IQ-tracking settings
+apply to the selected input. Tx tracking calibrations only run while the ORx enable is low, so a
+continuously running ORx stream pauses them (p.113).
+
+Tx and ORx share the RF PLL, so tuning one direction tunes both. Sample rate selects a profile (and
+re-links JESD). TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
 
 ## Try it without hardware
 
 ```sh
 SoapySDRUtil --probe="driver=kc705,transport=mock"
-SoapySDRUtil --args="driver=kc705,transport=mock" --rate=1.92e6 --channels="0,1"
+SoapySDRUtil --args="driver=kc705,transport=mock" --rate=1.92e6 --channels="0"
 
 build/kc705-sim &                      # pretends to be a board on 127.0.0.1:49705
 SoapySDRUtil --find="driver=kc705,addr=127.0.0.1"
@@ -56,12 +64,12 @@ Device string in Gqrx's "Device string" field (gr-osmosdr Soapy source):
 
 ```
 soapy=0,driver=kc705,transport=mock
-soapy=0,driver=kc705,transport=sfp,addr=192.168.10.2,profile=tx122_orx122
+soapy=0,driver=kc705,transport=sfp,addr=192.168.10.2,profile=tx245_orx245,orx_input=ORX1
 ```
 
-Set Gqrx's input rate to the profile rate (1.92 MSPS for the mock, 122.88 MSPS for `tx122_orx122`).
+Set Gqrx's input rate to the profile rate (1.92 MSPS for the mock, 245.76 MSPS for `tx245_orx245`).
 The mock shows a CW tone at 2400.25 MHz when tuned near it. A real-time GUI cannot keep up with
-122.88 MSPS on most PCs; a decimating FPGA profile or the planned FPGA FFT spectrum mode
+245.76 MSPS on most PCs; a decimating FPGA profile or the planned FPGA FFT spectrum mode
 (`rx_mode=spectrum`, needs an image with `SYS.CAPS.FFT`) is the route for wide-band displays.
 
 ### 10GbE network setup

@@ -20,7 +20,7 @@ typedef struct {
     void *ctx;
 } kc705_bus_t;
 
-typedef enum { KC705_JOBKIND_NONE = 0, KC705_JOBKIND_SEQUENCE, KC705_JOBKIND_CAL, KC705_JOBKIND_PRBS, KC705_JOBKIND_EYESCAN } kc705_jobkind_t;
+typedef enum { KC705_JOBKIND_NONE = 0, KC705_JOBKIND_SEQUENCE, KC705_JOBKIND_CAL, KC705_JOBKIND_PRBS, KC705_JOBKIND_EYESCAN, KC705_JOBKIND_ORX_SELECT } kc705_jobkind_t;
 
 typedef struct {
     kc705_bus_t bus;
@@ -40,6 +40,7 @@ typedef struct {
     uint64_t lo_hz;     /* LO to apply at RF_PLL step */
     uint32_t init_cal_mask;
     uint32_t track_mask;
+    uint32_t orx_input; /* KC705_ORX1 / KC705_ORX2, applied at TALISE_INIT and by ORX_SELECT */
 
     /* single job slot */
     struct {

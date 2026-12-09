@@ -59,6 +59,7 @@ int main(int argc, char **argv)
         std::string s = argv[i];
         if (s == "-h" || s == "--help") {
             std::cout << "kc705-sim [--bind=IP] [--ctrl_port=N] [--data_port=N] [--realtime=1] [--speed=1] [--profile=NAME]\n"
+                         "          [--num_orx=1]\n"
                          "          [--noise_dbfs=-60] [--tone_dbfs=-20] [--tone_hz=HZ] [--verbose=1]\n";
             return 0;
         }

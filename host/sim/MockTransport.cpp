@@ -1,8 +1,9 @@
 // In-process mock transport backed by the DeviceModel. Args (all optional):
 //   realtime=1|0   pace ORx by the wall clock (default 1, needed for GUI apps such as Gqrx)
 //   speed=1.0      wall-clock scale for realtime mode
-//   profile=NAME   profile the simulated firmware boots with (default sim_1m92 when realtime, else tx122_orx122)
+//   profile=NAME   profile the simulated firmware boots with (default sim_1m92 when realtime, else tx245_orx245)
 //   auto_init=1|0  bring the radio up at open (default 1)
+//   num_orx=1|2    ORx streams the simulated FPGA image offers (default 1, the AD9378-2 has one ORx path)
 //   tone_dbfs, noise_dbfs, tone_hz, loopback_db: signal model
 #include <thread>
 
@@ -79,7 +80,8 @@ sim::ModelOptions mockOptionsFromArgs(const Args &args)
     o.realtime = argInt(args, "realtime", 1) != 0;
     o.speed = argDouble(args, "speed", 1.0);
     o.autoInit = argInt(args, "auto_init", 1) != 0;
-    o.profile = argOr(args, "profile", o.realtime ? "sim_1m92" : "tx122_orx122");
+    o.numOrx = unsigned(argInt(args, "num_orx", 1));
+    o.profile = argOr(args, "profile", o.realtime ? "sim_1m92" : "tx245_orx245");
     o.toneDbfs = argDouble(args, "tone_dbfs", o.toneDbfs);
     o.noiseDbfs = argDouble(args, "noise_dbfs", o.realtime ? -60.0 : o.noiseDbfs);
     o.toneRfHz = argDouble(args, "tone_hz", o.toneRfHz);

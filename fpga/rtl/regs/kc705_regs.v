@@ -9,7 +9,7 @@ module kc705_regs #(
   parameter [31:0] FPGA_VERSION = 32'h00_01_0000,
   parameter [31:0] GIT_HASH     = 32'h0000_0000,
   parameter [31:0] BUILD_TIME   = 32'h0000_0000,
-  parameter [31:0] CAPS         = 32'h0000_221F,   // 2 ORx, 2 Tx, TDD|SC12|DDR3|SFP|PCIE
+  parameter [31:0] CAPS         = 32'h0000_121F,   // 1 ORx (AD9378-2: one ORx path), 2 Tx, TDD|SC12|DDR3|SFP|PCIE
   parameter [31:0] DDR_SIZE     = 32'h3C00_0000,   // 960 MB for Tx + ORx regions
   parameter [31:0] TX_FIFO_BYTES = 32'd131072
 ) (
@@ -113,6 +113,8 @@ module kc705_regs #(
   // MBOX
   output reg         mbox_irq         // pulse on DOORBELL write
 );
+  // ORx channel slots that exist (SYS.CAPS.NUM_ORX); the AD9378-2 streams one ORx path at a time
+  localparam [1:0] ORX_MASK_VALID = (CAPS[15:12] >= 4'd2) ? 2'b11 : 2'b01;
   // ------------------------------------------------------------------ write channel
   reg [15:0] aw_addr;
   reg        aw_have, w_have;
@@ -162,7 +164,7 @@ module kc705_regs #(
       cnt_rx <= 0; cnt_tx <= 0; cnt_drop <= 0; cnt_seqerr <= 0;
       time_set <= 0; time_set_hi_w <= 0; pps_src <= 0;
       tx_enable <= 0; tx_chan_mask <= 2'b11; tx_sc12 <= 0;
-      orx_enable <= 0; orx_timed <= 0; orx_chan_mask <= 2'b11; orx_sc12 <= 0;
+      orx_enable <= 0; orx_timed <= 0; orx_chan_mask <= ORX_MASK_VALID; orx_sc12 <= 0;
       orx_pkt_bytes <= `KC705_ORX_PKT_BYTES_RST; orx_start_time <= 0; start_hi_w <= 0;
       orx_num_samps <= 0; nsamp_hi_w <= 0; orx_src <= 0;
       base_underflows <= 0; base_late <= 0; base_overflows <= 0; base_burst_err <= 0;
@@ -213,7 +215,7 @@ module kc705_regs #(
         endcase
         4'h4: case (off)
           `KC705_ORX_CTRL: begin orx_enable <= w_data[0]; orx_flush <= w_data[1]; orx_timed <= w_data[2]; end
-          `KC705_ORX_CHAN_MASK:     orx_chan_mask <= w_data[1:0];
+          `KC705_ORX_CHAN_MASK:     orx_chan_mask <= w_data[1:0] & ORX_MASK_VALID;
           `KC705_ORX_FORMAT:        orx_sc12 <= w_data[0];
           `KC705_ORX_OVERFLOWS:     base_overflows <= orx_overflows;
           `KC705_ORX_PKT_BYTES:     orx_pkt_bytes <= {w_data[31:4], 4'd0};

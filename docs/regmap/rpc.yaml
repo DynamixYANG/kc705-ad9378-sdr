@@ -25,14 +25,15 @@ job_state:
 # RADIO_STATE.STEP values, also the order of the bring-up sequence (design doc "上电与 JESD 建链顺序")
 steps:
   NONE: 0
+  # Order follows the Talise User Guide v4.11 "Talise Initialization Sequence" (p.109).
   CLOCKS: 1        # Si5324 (10GbE refclk) + AD9528 device clock / SYSREF, wait for PLL lock
-  TALISE_INIT: 2   # reset AD9378, TALISE_openHw, TALISE_initialize with profile
-  ARM_LOAD: 3      # load ARM firmware + stream processor, start ARM, verify checksum
-  RF_PLL: 4        # set RF PLL, wait for lock
-  INIT_CALS: 5     # TALISE_runInitCals (Tx + ORx related only)
-  JESD_LINK: 6     # enable FPGA rx + ORx framer, then deframer + FPGA tx, SYSREF
+  TALISE_INIT: 2   # reset AD9378-2, TALISE_openHw, TALISE_initialize (profile + ORx input), CLKPLL lock, multi-chip sync (SYSREF pulses), CLKPLL lock
+  ARM_LOAD: 3      # TALISE_initArm, stream processor image, TaliseTxArmFirmware.bin (AD9378-2 image), verify checksum
+  RF_PLL: 4        # set RF PLL, wait for lock; optional RF PLL phase-sync sequence (regs 0x180/0x182/0x1382 + 8 SYSREF pulses)
+  INIT_CALS: 5     # TALISE_runInitCals with PAs off (no external LOL), TALISE_waitInitCals
+  JESD_LINK: 6     # SYSREF to framer B (ORx) / deframer A (Tx), FPGA links, SYSREF
   LINK_CHECK: 7    # CGS / ILAS / DATA on both sides
-  TRACK_CALS: 8    # enable tracking cals, default gains
+  TRACK_CALS: 8    # enable tracking cals, radio on, pin mode (TAL_ORX_USES_RX_PINS), default gains
   READY: 9
 
 lo:
@@ -63,9 +64,13 @@ ops:
   # gain
   - {name: SET_TX_ATTEN,   code: 0x0030, args: [chan, atten_mdb]}
   - {name: GET_TX_ATTEN,   code: 0x0031, args: [chan], reply: [atten_mdb]}
+  # chan of the ORx gain calls = ORx input (0 = ORx1, 1 = ORx2)
   - {name: SET_ORX_GAIN,   code: 0x0032, args: [chan, gain_index]}
   - {name: GET_ORX_GAIN,   code: 0x0033, args: [chan], reply: [gain_index, gain_mdb]}
   - {name: LOAD_GAIN_TABLE, code: 0x0034, args: [name:str32]}
+  # AD9378-2: one ORx path, fed from ORx1 or ORx2
+  - {name: ORX_SELECT,     code: 0x0036, args: [input], job: true, desc: "0 = ORx1, 1 = ORx2. Switches live when ORx BW <= 200 MHz, otherwise re-runs steps 2-8; before INIT only stores the choice"}
+  - {name: ORX_INPUT,      code: 0x0037, reply: [input, live_switch], desc: "live_switch = 1 when the active profile can change input without re-init"}
   - {name: GET_RANGES,     code: 0x0035, reply: [tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb, orx_index_min, orx_index_max, orx_gain_min_mdb, orx_gain_max_mdb, lo_min_hz:u64, lo_max_hz:u64]}
   # calibration
   # masks are Talise taliseInitCalibrations_t / taliseTrackingCalibrations_t values, passed through unchanged

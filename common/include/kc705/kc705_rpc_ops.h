@@ -51,6 +51,8 @@
 #define KC705_OP_SET_ORX_GAIN 0x0032u  /* args: chan, gain_index; reply: - */
 #define KC705_OP_GET_ORX_GAIN 0x0033u  /* args: chan; reply: gain_index, gain_mdb */
 #define KC705_OP_LOAD_GAIN_TABLE 0x0034u  /* args: name:str32; reply: - */
+#define KC705_OP_ORX_SELECT 0x0036u  /* args: input; reply: -; job */
+#define KC705_OP_ORX_INPUT 0x0037u  /* args: -; reply: input, live_switch */
 #define KC705_OP_GET_RANGES 0x0035u  /* args: -; reply: tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb, orx_index_min, orx_index_max, orx_gain_min_mdb, orx_gain_max_mdb, lo_min_hz:u64, lo_max_hz:u64 */
 #define KC705_OP_CAL_RUN 0x0040u  /* args: init_cal_mask; reply: -; job */
 #define KC705_OP_CAL_STATUS 0x0041u  /* args: -; reply: done_mask, error_mask */

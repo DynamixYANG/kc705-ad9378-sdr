@@ -27,7 +27,7 @@ TEST(Rpc, BootsReady)
     EXPECT_TRUE(s.ready);
     EXPECT_EQ(s.step, KC705_STEP_READY);
     EXPECT_EQ(s.jesdFlags, 3u);
-    EXPECT_EQ(dev.sampleRate(), 122880000.0);
+    EXPECT_EQ(dev.sampleRate(), 245760000.0);
     uint32_t rs = dev.transport().read32(KC705_SYS_RADIO_STATE);
     EXPECT_TRUE(rs & KC705_SYS_RADIO_STATE_READY_MASK);
     EXPECT_EQ(dev.transport().read32(KC705_XPORT_SEL), uint32_t(KC705_TRANSPORT_PCIE));
@@ -84,10 +84,12 @@ TEST(Rpc, ProfilesAndLoad)
     auto m = model();
     Device dev(makeMockTransport(m));
     auto names = dev.rpc().profileList();
-    ASSERT_EQ(names.size(), 4u);
-    EXPECT_EQ(names[0], "tx122_orx122");
+    ASSERT_EQ(names.size(), 3u); // 122.88 MSPS dropped: 2.4576 Gb/s lanes are below the Talise minimum
+    EXPECT_EQ(names[0], "tx245_orx245");
     auto p = dev.rpc().profileInfo("tx491_orx491");
     EXPECT_EQ(p.sampleRate, 491520000u);
+    EXPECT_EQ(p.txBw, 450000000u);
+    EXPECT_EQ(p.orxBw, 450000000u);
     EXPECT_EQ(p.laneRateKhz, 9830400u); // 9.8304 Gb/s per lane
     dev.rpc().profileLoad("tx491_orx491");
     EXPECT_EQ(dev.sampleRate(), 491520000.0);
@@ -181,4 +183,51 @@ TEST(Rpc, RejectsWrongImage)
     auto bad = std::make_unique<Bad>();
     bad->in = std::move(t);
     EXPECT_THROW(Device d(std::move(bad)), Error);
+}
+
+// AD9378-2: one ORx path; the input switches live up to 200 MHz ORx BW, otherwise the radio re-initialises
+TEST(Rpc, OrxSelect)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    auto in = dev.rpc().orxInput();
+    EXPECT_EQ(in.first, 0u);
+    EXPECT_TRUE(in.second); // tx245_orx245: 200 MHz ORx
+    dev.rpc().orxSelect(1);
+    EXPECT_EQ(dev.rpc().orxInput().first, 1u);
+    EXPECT_EQ(m->radio().orx_input, 1u);
+    EXPECT_TRUE(dev.rpc().status().ready);
+    EXPECT_THROW(dev.rpc().orxSelect(2), RpcError);
+
+    dev.rpc().profileLoad("tx491_orx491");
+    EXPECT_EQ(m->radio().orx_input, 1u); // kept across the re-init
+    in = dev.rpc().orxInput();
+    EXPECT_FALSE(in.second); // 450 MHz ORx: input fixed at init
+    std::vector<uint32_t> steps;
+    dev.rpc().orxSelect(0, 5.0, [&](uint32_t s) { steps.push_back(s); });
+    EXPECT_FALSE(steps.empty()); // went through the bring-up sequence again
+    EXPECT_EQ(m->radio().orx_input, 0u);
+    EXPECT_TRUE(dev.rpc().status().ready);
+}
+
+TEST(Rpc, OrxSelectBeforeInitIsApplied)
+{
+    auto m = model(false);
+    Device dev(makeMockTransport(m));
+    dev.rpc().orxSelect(1);
+    dev.rpc().init("tx491_orx491", 5.0);
+    EXPECT_EQ(m->radio().orx_input, 1u);
+    EXPECT_EQ(dev.rpc().orxInput().first, 1u);
+}
+
+TEST(Rpc, OneOrxStreamOnAd9378_2)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    EXPECT_EQ((dev.info().caps & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT, 1u);
+    EXPECT_EQ(dev.transport().read32(KC705_ORX_CHAN_MASK), 1u);
+    dev.transport().write32(KC705_ORX_CHAN_MASK, 3); // slot 1 does not exist
+    EXPECT_EQ(dev.transport().read32(KC705_ORX_CHAN_MASK), 1u);
+    EXPECT_THROW(dev.makeRx({1}, HostFormat::CS16, KC705_FORMAT_SC16, 4096), Error);
+    EXPECT_NO_THROW(dev.makeRx({0}, HostFormat::CS16, KC705_FORMAT_SC16, 4096));
 }

@@ -9,7 +9,9 @@ using namespace kc705;
 
 TEST(Burst, PlayCaptureAligned)
 {
-    auto m = std::make_shared<sim::DeviceModel>(sim::ModelOptions{});
+    sim::ModelOptions o;
+    o.numOrx = 2; // generic 2-slot capture path (the AD9378-2 image has one ORx stream)
+    auto m = std::make_shared<sim::DeviceModel>(o);
     Device dev(makeMockTransport(m));
     dev.transport().write32(KC705_ORX_SRC, 2); // digital loopback so the capture equals the waveform
     BurstManager b(dev.transport());

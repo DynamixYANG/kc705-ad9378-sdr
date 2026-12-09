@@ -1,9 +1,13 @@
-// KC705 + AD9378 (ADRV9009-W FMC pinout) on FMC HPC, PCIe Gen2 x8, SFP+ 10GbE.
+// KC705 + AD9378-2 customer card (AD9378-2CE01B) on FMC HPC, PCIe Gen2 x8, SFP+ 10GbE.
+// FMC pinout from the card schematic, see fpga/scripts/gen_fmc_xdc.py.
 //
 // GPIO map (axi_gpio, gpio_o / gpio_i bit -> pin), same numbering as ADI's ADRV9009 designs:
+//   60 ORx input used by the TDD controller: 0 = ORX1_ENABLE pin, 1 = ORX2_ENABLE pin
 //   59 ad9528_reset_b     58 ad9528_sysref_req
 //   57 tx1_enable (OR TDD tx_en)    56 tx2_enable (OR TDD tx_en)
-//   55 rx1_enable (OR TDD orx_en)   54 rx2_enable (OR TDD orx_en)
+//   55 orx1_enable (card net RX1_ENABLE, AD9378-2 ball M5; OR TDD orx_en when bit 60 = 0)
+//   54 orx2_enable (card net RX2_ENABLE, ball M7; OR TDD orx_en when bit 60 = 1)
+//      The AD9378-2 has one ORx path: never raise both. Talise pin mode TAL_ORX_USES_RX_PINS.
 //   53 test   52 reset_b   51 gpint (in)   50..32 AD9378 GPIO_00..18 (see i_iobuf order)
 //   16..0  KC705 switches / buttons / LEDs (ADI kc705 base)
 // SPI chip selects (axi_spi ss): 0 = AD9378, 1 = AD9528.
@@ -60,8 +64,8 @@ module system_top (
   // ---- FMC HPC: AD9378 card
   input           ref_clk1_p,
   input           ref_clk1_n,
-  input   [ 3:0]  rx_data_p,
-  input   [ 3:0]  rx_data_n,
+  input   [ 1:0]  rx_data_p,      // ORx link L=2: SERDOUT0, SERDOUT1
+  input   [ 1:0]  rx_data_n,
   output  [ 3:0]  tx_data_p,
   output  [ 3:0]  tx_data_n,
   output          rx_os_sync_p,
@@ -73,38 +77,38 @@ module system_top (
   output          sysref_out_p,
   output          sysref_out_n,
   output          spi_csn_ad9528,
-  output          spi_csn_adrv9009,
+  output          spi_csn_ad9378,
   output          spi_clk,
   output          spi_mosi,
   input           spi_miso,
   inout           ad9528_reset_b,
   inout           ad9528_sysref_req,
-  output          adrv9009_tx1_enable,
-  output          adrv9009_tx2_enable,
-  output          adrv9009_rx1_enable,
-  output          adrv9009_rx2_enable,
-  inout           adrv9009_test,
-  inout           adrv9009_reset_b,
-  inout           adrv9009_gpint,
-  inout           adrv9009_gpio_00,
-  inout           adrv9009_gpio_01,
-  inout           adrv9009_gpio_02,
-  inout           adrv9009_gpio_03,
-  inout           adrv9009_gpio_04,
-  inout           adrv9009_gpio_05,
-  inout           adrv9009_gpio_06,
-  inout           adrv9009_gpio_07,
-  inout           adrv9009_gpio_08,
-  inout           adrv9009_gpio_09,
-  inout           adrv9009_gpio_10,
-  inout           adrv9009_gpio_11,
-  inout           adrv9009_gpio_12,
-  inout           adrv9009_gpio_13,
-  inout           adrv9009_gpio_14,
-  inout           adrv9009_gpio_15,
-  inout           adrv9009_gpio_16,
-  inout           adrv9009_gpio_17,
-  inout           adrv9009_gpio_18,
+  output          ad9378_tx1_enable,
+  output          ad9378_tx2_enable,
+  output          ad9378_rx1_enable,
+  output          ad9378_rx2_enable,
+  inout           ad9378_test,
+  inout           ad9378_reset_b,
+  inout           ad9378_gpint,
+  inout           ad9378_gpio_00,
+  inout           ad9378_gpio_01,
+  inout           ad9378_gpio_02,
+  inout           ad9378_gpio_03,
+  inout           ad9378_gpio_04,
+  inout           ad9378_gpio_05,
+  inout           ad9378_gpio_06,
+  inout           ad9378_gpio_07,
+  inout           ad9378_gpio_08,
+  inout           ad9378_gpio_09,
+  inout           ad9378_gpio_10,
+  inout           ad9378_gpio_11,
+  inout           ad9378_gpio_12,
+  inout           ad9378_gpio_13,
+  inout           ad9378_gpio_14,
+  inout           ad9378_gpio_15,
+  inout           ad9378_gpio_16,
+  inout           ad9378_gpio_17,
+  inout           ad9378_gpio_18,
 
   // ---- PCIe edge connector (Gen2 x8)
   input           pcie_refclk_p,
@@ -156,10 +160,10 @@ module system_top (
   assign gpio_i[31:17] = gpio_o[31:17];
 
   // radio enables: firmware GPIO, or the TDD controller when it is enabled
-  assign adrv9009_tx1_enable = gpio_o[57] | tdd_pins[0];
-  assign adrv9009_tx2_enable = gpio_o[56] | tdd_pins[0];
-  assign adrv9009_rx1_enable = gpio_o[55] | tdd_pins[1];
-  assign adrv9009_rx2_enable = gpio_o[54] | tdd_pins[1];
+  assign ad9378_tx1_enable = gpio_o[57] | tdd_pins[0];
+  assign ad9378_tx2_enable = gpio_o[56] | tdd_pins[0];
+  assign ad9378_rx1_enable = gpio_o[55] | (tdd_pins[1] & ~gpio_o[60]);
+  assign ad9378_rx2_enable = gpio_o[54] | (tdd_pins[1] &  gpio_o[60]);
   assign pa_ctrl             = tdd_pins[2];
 
   // ---- clocks and JESD control signals
@@ -179,28 +183,28 @@ module system_top (
     .dio_o ({gpio_i[59:58], gpio_i[53:32]}),
     .dio_p ({ad9528_reset_b,       // 59
              ad9528_sysref_req,    // 58
-             adrv9009_test,        // 53
-             adrv9009_reset_b,     // 52
-             adrv9009_gpint,       // 51
-             adrv9009_gpio_00,     // 50
-             adrv9009_gpio_01,     // 49
-             adrv9009_gpio_02,     // 48
-             adrv9009_gpio_03,     // 47
-             adrv9009_gpio_04,     // 46
-             adrv9009_gpio_05,     // 45
-             adrv9009_gpio_06,     // 44
-             adrv9009_gpio_07,     // 43
-             adrv9009_gpio_15,     // 42
-             adrv9009_gpio_08,     // 41
-             adrv9009_gpio_09,     // 40
-             adrv9009_gpio_10,     // 39
-             adrv9009_gpio_11,     // 38
-             adrv9009_gpio_12,     // 37
-             adrv9009_gpio_14,     // 36
-             adrv9009_gpio_13,     // 35
-             adrv9009_gpio_17,     // 34
-             adrv9009_gpio_16,     // 33
-             adrv9009_gpio_18}));  // 32
+             ad9378_test,        // 53
+             ad9378_reset_b,     // 52
+             ad9378_gpint,       // 51
+             ad9378_gpio_00,     // 50
+             ad9378_gpio_01,     // 49
+             ad9378_gpio_02,     // 48
+             ad9378_gpio_03,     // 47
+             ad9378_gpio_04,     // 46
+             ad9378_gpio_05,     // 45
+             ad9378_gpio_06,     // 44
+             ad9378_gpio_07,     // 43
+             ad9378_gpio_15,     // 42
+             ad9378_gpio_08,     // 41
+             ad9378_gpio_09,     // 40
+             ad9378_gpio_10,     // 39
+             ad9378_gpio_11,     // 38
+             ad9378_gpio_12,     // 37
+             ad9378_gpio_14,     // 36
+             ad9378_gpio_13,     // 35
+             ad9378_gpio_17,     // 34
+             ad9378_gpio_16,     // 33
+             ad9378_gpio_18}));  // 32
 
   ad_iobuf #(.DATA_WIDTH(17)) i_iobuf_bd (
     .dio_t (gpio_t[16:0]),
@@ -208,7 +212,7 @@ module system_top (
     .dio_o (gpio_i[16:0]),
     .dio_p (gpio_bd));
 
-  assign spi_csn_adrv9009 = spi_csn[0];
+  assign spi_csn_ad9378 = spi_csn[0];
   assign spi_csn_ad9528   = spi_csn[1];
   assign spi_clk          = spi_clk_s;
   assign spi_mosi         = spi_mosi_s;
@@ -284,10 +288,6 @@ module system_top (
     .rx_data_0_n (rx_data_n[0]),
     .rx_data_1_p (rx_data_p[1]),
     .rx_data_1_n (rx_data_n[1]),
-    .rx_data_2_p (rx_data_p[2]),
-    .rx_data_2_n (rx_data_n[2]),
-    .rx_data_3_p (rx_data_p[3]),
-    .rx_data_3_n (rx_data_n[3]),
     .tx_sync_0 (tx_sync),
     .tx_sysref_0 (sysref),
     .rx_sync_0 (rx_os_sync),

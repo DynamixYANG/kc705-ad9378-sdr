@@ -47,7 +47,7 @@ static int run_step(kc705_rpc_server_t *s, uint32_t step, int profile)
     case KC705_STEP_CLOCKS: return o->clocks_init(s->radio);
     case KC705_STEP_TALISE_INIT: {
         const kc705_profile_t *p = o->profile_get(s->radio, (unsigned)profile);
-        int r = o->talise_init(s->radio, p);
+        int r = o->talise_init(s->radio, p, s->orx_input);
         if (r == 0) {
             s->profile = profile;
             WR(s, KC705_SYS_SAMPLE_RATE, p->sample_rate_hz);
@@ -141,6 +141,15 @@ static void job_advance(kc705_rpc_server_t *s)
         if (r) job_fail(s, KC705_STEP_LINK_CHECK, r);
         else s->job.state = KC705_JOB_DONE;
         return;
+    case KC705_JOBKIND_ORX_SELECT:
+        r = s->ops->orx_select(s->radio, s->job.args[0]);
+        if (r) {
+            job_fail(s, KC705_STEP_TRACK_CALS, r);
+        } else {
+            s->orx_input = s->job.args[0];
+            s->job.state = KC705_JOB_DONE;
+        }
+        return;
     default: return;
     }
 }
@@ -187,6 +196,13 @@ static uint32_t result(call_t *c, int r)
 }
 
 static int job_running(kc705_rpc_server_t *s) { return s->job.state == KC705_JOB_RUNNING && s->job.kind != KC705_JOBKIND_NONE; }
+
+/* the ORx input of the active profile can be changed without re-initialising the AD9378-2 */
+static int orx_live_switch(kc705_rpc_server_t *s)
+{
+    return s->profile >= 0 &&
+           s->ops->profile_get(s->radio, (unsigned)s->profile)->orx_bw_hz <= KC705_ORX_LIVE_SWITCH_MAX_BW_HZ;
+}
 
 static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
 {
@@ -271,6 +287,10 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
         }
         return result(c, r);
     }
+    case KC705_OP_ORX_INPUT:
+        put(c, s->orx_input);
+        put(c, (uint32_t)orx_live_switch(s));
+        return KC705_RPC_ST_OK;
     case KC705_OP_GET_RANGES: {
         kc705_ranges_t g;
         o->get_ranges(s->radio, &g);
@@ -321,6 +341,25 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
         s->err_step = 0;
         publish_state(s);
         return result(c, r);
+    case KC705_OP_ORX_SELECT:
+        if (!need_args(c, 1) || c->a[0] > KC705_ORX2) return KC705_RPC_ST_BAD_ARG;
+        if (!s->ready || c->a[0] == s->orx_input) {
+            /* radio not up (applied at the next INIT) or nothing to change: a job that is already done */
+            s->orx_input = c->a[0];
+            put(c, start_job(s, KC705_JOBKIND_ORX_SELECT, 0, 0, s->profile));
+            s->job.state = KC705_JOB_DONE;
+            return KC705_RPC_ST_JOB_STARTED;
+        }
+        if (orx_live_switch(s)) {
+            start_job(s, KC705_JOBKIND_ORX_SELECT, 0, 0, s->profile);
+            s->job.args[0] = c->a[0];
+            put(c, s->job.id);
+            return KC705_RPC_ST_JOB_STARTED;
+        }
+        /* wide ORx profile: the input is fixed at init, so re-run steps 2-8 with the new input */
+        s->orx_input = c->a[0];
+        put(c, start_job(s, KC705_JOBKIND_SEQUENCE, KC705_STEP_TALISE_INIT, KC705_STEP_TRACK_CALS, s->profile));
+        return KC705_RPC_ST_JOB_STARTED;
     case KC705_OP_PROFILE_STORE: return KC705_RPC_ST_NOT_SUPPORTED;
     case KC705_OP_CLK_SELECT:
         if (!need_args(c, 1)) return KC705_RPC_ST_BAD_ARG;

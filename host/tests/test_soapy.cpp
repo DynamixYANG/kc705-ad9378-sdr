@@ -23,11 +23,11 @@ TEST_F(Soapy, Identity)
 {
     ASSERT_NE(dev, nullptr);
     EXPECT_EQ(dev->getDriverKey(), "kc705");
-    EXPECT_EQ(dev->getNumChannels(SOAPY_SDR_RX), 2u);
+    EXPECT_EQ(dev->getNumChannels(SOAPY_SDR_RX), 1u); // AD9378-2: one ORx path
     EXPECT_EQ(dev->getNumChannels(SOAPY_SDR_TX), 2u);
     auto hw = dev->getHardwareInfo();
     EXPECT_EQ(hw["transport"], "mock");
-    EXPECT_EQ(hw["talise_api"], "3.6.2.1");
+    EXPECT_EQ(hw["talise_api"], "0.0.0.0"); // the simulator reports no Talise API
     EXPECT_EQ(dev->readSensor("radio_state"), "READY");
     EXPECT_EQ(dev->readSensor("jesd_rx_lock"), "true");
 }
@@ -41,19 +41,25 @@ TEST_F(Soapy, TuneGainRate)
     auto r = dev->getGainRange(SOAPY_SDR_TX, 0);
     EXPECT_NEAR(r.minimum(), -41.95, 1e-9);
     EXPECT_NEAR(r.maximum(), 0, 1e-9);
-    dev->setGain(SOAPY_SDR_RX, 1, -6.2);
-    EXPECT_NEAR(dev->getGain(SOAPY_SDR_RX, 1), -6.0, 1e-9);
-    auto rates = dev->listSampleRates(SOAPY_SDR_RX, 0);
-    EXPECT_EQ(rates.size(), 4u);
-    EXPECT_DOUBLE_EQ(dev->getSampleRate(SOAPY_SDR_RX, 0), 122.88e6);
-    dev->setSampleRate(SOAPY_SDR_RX, 0, 245.76e6);
-    EXPECT_DOUBLE_EQ(dev->getSampleRate(SOAPY_SDR_TX, 0), 245.76e6);
-    EXPECT_EQ(dev->readSetting("profile"), "tx245_orx245");
-    EXPECT_DOUBLE_EQ(dev->getBandwidth(SOAPY_SDR_RX, 0), 200e6);
-    EXPECT_THROW(dev->setSampleRate(SOAPY_SDR_RX, 0, 10e6), std::exception);
-    dev->setIQBalanceMode(SOAPY_SDR_RX, 1, false);
-    EXPECT_FALSE(dev->getIQBalanceMode(SOAPY_SDR_RX, 1));
+    // ORx gain and IQ tracking follow the selected ORx input (the RX antenna)
+    dev->setAntenna(SOAPY_SDR_RX, 0, "ORX2");
+    dev->setGain(SOAPY_SDR_RX, 0, -6.2);
+    EXPECT_NEAR(dev->getGain(SOAPY_SDR_RX, 0), -6.0, 1e-9);
+    dev->setIQBalanceMode(SOAPY_SDR_RX, 0, false); // ORx2 QEC tracking off
+    EXPECT_FALSE(dev->getIQBalanceMode(SOAPY_SDR_RX, 0));
+    dev->setAntenna(SOAPY_SDR_RX, 0, "ORX1");
+    EXPECT_NEAR(dev->getGain(SOAPY_SDR_RX, 0), 0.0, 1e-9);
     EXPECT_TRUE(dev->getIQBalanceMode(SOAPY_SDR_RX, 0));
+    EXPECT_THROW(dev->setGain(SOAPY_SDR_RX, 1, 0.0), std::exception);
+    auto rates = dev->listSampleRates(SOAPY_SDR_RX, 0);
+    EXPECT_EQ(rates.size(), 3u);
+    EXPECT_DOUBLE_EQ(dev->getSampleRate(SOAPY_SDR_RX, 0), 245.76e6);
+    EXPECT_DOUBLE_EQ(dev->getBandwidth(SOAPY_SDR_RX, 0), 200e6);
+    dev->setSampleRate(SOAPY_SDR_RX, 0, 491.52e6);
+    EXPECT_DOUBLE_EQ(dev->getSampleRate(SOAPY_SDR_TX, 0), 491.52e6);
+    EXPECT_EQ(dev->readSetting("profile"), "tx491_orx491");
+    EXPECT_DOUBLE_EQ(dev->getBandwidth(SOAPY_SDR_RX, 0), 450e6);
+    EXPECT_THROW(dev->setSampleRate(SOAPY_SDR_RX, 0, 10e6), std::exception);
     EXPECT_TRUE(dev->getDCOffsetMode(SOAPY_SDR_TX, 0));
 }
 
@@ -76,10 +82,10 @@ TEST_F(Soapy, StreamCf32WithTone)
     int n = dev->readStream(s, b, buf.size(), flags, timeNs, 100000);
     ASSERT_GT(n, 1000);
     EXPECT_TRUE(flags & SOAPY_SDR_HAS_TIME);
-    // tone frequency from phase increments: 250 kHz at 122.88 MSPS
+    // tone frequency from phase increments: 250 kHz at 245.76 MSPS
     double dph = 0;
     for (int i = 1; i < n; i++) dph += std::arg(buf[size_t(i)] * std::conj(buf[size_t(i) - 1]));
-    double f = dph / (n - 1) / (2 * M_PI) * 122.88e6;
+    double f = dph / (n - 1) / (2 * M_PI) * 245.76e6;
     EXPECT_NEAR(f, 250e3, 100);
     dev->deactivateStream(s);
     dev->closeStream(s);
@@ -87,7 +93,8 @@ TEST_F(Soapy, StreamCf32WithTone)
 
 TEST_F(Soapy, TimedTxEndBurstStatus)
 {
-    auto *rx = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0, 1});
+    EXPECT_THROW(dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0, 1}), std::exception); // one ORx stream
+    auto *rx = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0});
     auto *tx = dev->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0});
     EXPECT_THROW(dev->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {1}), std::exception); // one Tx stream only
     dev->activateStream(rx);
@@ -97,8 +104,8 @@ TEST_F(Soapy, TimedTxEndBurstStatus)
     int flags = SOAPY_SDR_HAS_TIME | SOAPY_SDR_END_BURST;
     long long when = dev->getHardwareTime() + 100000; // +100 us
     EXPECT_EQ(dev->writeStream(tx, wb, 1000, flags, when, 100000), 1000);
-    std::vector<int16_t> a(2 * 8192), b(2 * 8192);
-    void *rb[2] = {a.data(), b.data()};
+    std::vector<int16_t> a(2 * 8192);
+    void *rb[1] = {a.data()};
     long long tns;
     for (int i = 0; i < 40; i++) dev->readStream(rx, rb, 8192, flags, tns, 100000);
     size_t mask;
@@ -129,16 +136,33 @@ TEST_F(Soapy, BurstSettingsWithFiles)
     EXPECT_EQ(dev->readSetting("burst_status"), "done");
     dev->writeSetting("burst_capture", cap);
     std::ifstream f(cap, std::ios::binary);
-    std::vector<int16_t> d(4000);
-    f.read(reinterpret_cast<char *>(d.data()), 8000);
-    ASSERT_EQ(f.gcount(), 8000);
+    // one ORx stream: the digital loopback captures Tx1 only
+    std::vector<int16_t> d(2000);
+    f.read(reinterpret_cast<char *>(d.data()), 4000);
+    ASSERT_EQ(f.gcount(), 4000);
     for (int t = 0; t < 1000; t++) {
-        ASSERT_EQ(d[size_t(4 * t)], t);
-        ASSERT_EQ(d[size_t(4 * t + 2)], t + 10000);
+        ASSERT_EQ(d[size_t(2 * t)], t);
+        ASSERT_EQ(d[size_t(2 * t + 1)], -t);
     }
     std::remove(path);
     std::remove(wf.c_str());
     std::remove(cap.c_str());
+}
+
+TEST_F(Soapy, OrxInputAntenna)
+{
+    auto ants = dev->listAntennas(SOAPY_SDR_RX, 0);
+    ASSERT_EQ(ants.size(), 2u);
+    EXPECT_EQ(dev->getAntenna(SOAPY_SDR_RX, 0), "ORX1");
+    EXPECT_THROW(dev->setAntenna(SOAPY_SDR_RX, 0, "RX1"), std::exception);
+    dev->setSampleRate(SOAPY_SDR_RX, 0, 491.52e6);
+    auto *rx = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0});
+    // 450 MHz ORx: the input is fixed at init, switching would re-initialise the radio under the stream
+    EXPECT_THROW(dev->setAntenna(SOAPY_SDR_RX, 0, "ORX2"), std::exception);
+    dev->closeStream(rx);
+    dev->setAntenna(SOAPY_SDR_RX, 0, "ORX2");
+    EXPECT_EQ(dev->getAntenna(SOAPY_SDR_RX, 0), "ORX2");
+    EXPECT_EQ(dev->readSetting("profile"), "tx491_orx491");
 }
 
 TEST_F(Soapy, SpectrumModeNeedsImage) { EXPECT_THROW(dev->writeSetting("rx_mode", "spectrum"), std::exception); }

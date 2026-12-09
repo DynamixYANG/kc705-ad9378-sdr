@@ -72,6 +72,9 @@ public:
     uint32_t getTxAtten(uint32_t chan);
     void setOrxGainIndex(uint32_t chan, uint32_t index);
     std::pair<uint32_t, int32_t> getOrxGain(uint32_t chan); // index, mdB
+    // AD9378-2: one ORx path fed from ORx1 (0) or ORx2 (1). May re-initialise the radio (wide ORx profiles).
+    void orxSelect(uint32_t input, double timeoutS = 120.0, const std::function<void(uint32_t)> &progress = {});
+    std::pair<uint32_t, bool> orxInput(); // input, can switch without re-init
     Ranges ranges();
     std::vector<std::string> profileList();
     ProfileInfo profileInfo(const std::string &name = "");

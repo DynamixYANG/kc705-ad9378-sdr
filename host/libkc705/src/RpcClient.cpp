@@ -208,6 +208,17 @@ std::pair<uint32_t, int32_t> RpcClient::getOrxGain(uint32_t chan)
     return {at(r, 0), int32_t(at(r, 1))};
 }
 
+void RpcClient::orxSelect(uint32_t input, double timeoutS, const std::function<void(uint32_t)> &progress)
+{
+    callJob(KC705_OP_ORX_SELECT, {input}, timeoutS, progress);
+}
+
+std::pair<uint32_t, bool> RpcClient::orxInput()
+{
+    RpcReply r = call(KC705_OP_ORX_INPUT);
+    return {at(r, 0), at(r, 1) != 0};
+}
+
 Ranges RpcClient::ranges()
 {
     RpcReply r = call(KC705_OP_GET_RANGES);

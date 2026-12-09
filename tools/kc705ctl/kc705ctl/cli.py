@@ -193,6 +193,15 @@ def cmd_orx_gain(args, dev):
     out(args, {"chan": args.chan, "index": w[0], "gain_db": db}, f"ORx{args.chan + 1} gain index {w[0]} ({db:+.1f} dB)")
 
 
+def cmd_orx_input(args, dev):
+    """AD9378-2: one ORx path, fed from ORx1 or ORx2."""
+    if args.input is not None:
+        dev.rpc.job("ORX_SELECT", [args.input - 1], timeout=args.timeout)
+    _, w = dev.rpc.call("ORX_INPUT")
+    out(args, {"orx_input": w[0] + 1, "live_switch": bool(w[1])},
+        f"ORx input: ORx{w[0] + 1} ({'switches live' if w[1] else 'fixed at init in this profile, changing it re-initialises the radio'})")
+
+
 def cmd_ranges(args, dev):
     out(args, dev.rpc.ranges())
 
@@ -340,7 +349,10 @@ def build_parser():
     s = add("tx-atten", cmd_tx_atten, "get or set Tx attenuation (dB, 0.05 dB steps)")
     s.add_argument("chan", type=int, choices=[0, 1])
     s.add_argument("db", type=float, nargs="?")
-    s = add("orx-gain", cmd_orx_gain, "get or set ORx gain table index")
+    s = add("orx-input", cmd_orx_input, "get or set the ORx input (1 or 2) of the single ORx path")
+    s.add_argument("input", type=int, nargs="?", choices=[1, 2])
+    s.add_argument("--timeout", type=float, default=120)
+    s = add("orx-gain", cmd_orx_gain, "get or set ORx gain table index of ORx input chan (0 = ORx1, 1 = ORx2)")
     s.add_argument("chan", type=int, choices=[0, 1])
     s.add_argument("index", type=int, nargs="?")
     add("ranges", cmd_ranges, "gain / attenuation / LO ranges of the loaded profile")
