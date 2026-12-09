@@ -28,6 +28,7 @@ To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
 | `addr` | `192.168.10.2` | FPGA IP (SFP) |
 | `ctrl_port`, `data_port` | 49705, 49706 | UDP ports (SFP / simulator) |
 | `profile` | `tx245_orx245`, `tx491_orx491` | Talise profile to load at open (122.88 and 307.2 MSPS do not fit the JESD lane-rate limits) |
+| `use_case` | see below | Use case preset, applied at open (re-initialises the radio) |
 | `orx_input` | `ORX1`, `ORX2` | ORx input of the single ORx path, applied at open |
 | `format` | `sc16`, `sc12` | Wire format (sc12 for 2 x 491.52 MSPS Tx over PCIe) |
 | `clock_source` | `internal`, `external` | 10 MHz reference |
@@ -43,8 +44,29 @@ it re-initialises the radio and is refused while streams are open. RX gain and I
 apply to the selected input. Tx tracking calibrations only run while the ORx enable is low, so a
 continuously running ORx stream pauses them (p.113).
 
-Tx and ORx share the RF PLL, so tuning one direction tunes both. Sample rate selects a profile (and
-re-links JESD). TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
+## Use case presets
+
+The `use_case` setting (a drop-down in Soapy GUIs, `kc705ctl use-case list|info|set`) sets the channel
+enables, the ORx LO source, the calibration masks and a recommended profile in one step. Setting it
+re-initialises the radio (steps 2-8), so close streams first. Table and sources: `firmware/kc705-cfgd/src/use_case.c`.
+
+| Preset | Tx | ORx | ORx LO | Profile | Tracking cals |
+|---|---|---|---|---|---|
+| `dpd_2t1r` (boot default) | Tx1+Tx2 | on | Tx LO (RF PLL) | `tx491_orx491` | all |
+| `fdd_2t1r_split` | Tx1+Tx2 | on | AUX PLL, own frequency | `tx245_orx245` | ORx QEC only |
+| `lp_1t1r` | Tx1 | on | Tx LO | `tx245_orx245` | Tx1 + ORx |
+| `orx_only` | off | on | Tx LO | `tx245_orx245` | ORx QEC |
+| `tx_only` | Tx1 | off | - | `tx245_orx245` | none |
+
+Limits: in `dpd_2t1r` at 491.52 MSPS only one ORx input works, so two Tx need an external switch into it.
+In `fdd_2t1r_split` the AUX LO is set with the radio off. The Talise comms protocol (p.6) gives
+300 MHz to 4.2 GHz for TALISE_setRfPllFrequency, narrower than the datasheet LO range, so check the AUX
+range in TES before relying on it, and Tx LOL / QEC tracking are off because the ARM needs the ORx and the AUX LO for them. Without an
+ORx (`tx_only`) there is no Tx tracking at all. `kc705ctl lo --aux` and Soapy RX tuning only reach the AUX LO
+in `fdd_2t1r_split`.
+
+Tx and ORx share the RF PLL, so tuning one direction tunes both (except in `fdd_2t1r_split`, where RX
+tunes the AUX LO). Sample rate selects a profile (and re-links JESD). TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
 
 ## Try it without hardware
 

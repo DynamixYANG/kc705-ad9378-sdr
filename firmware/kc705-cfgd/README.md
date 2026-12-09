@@ -25,6 +25,10 @@ Still to write for the board:
      device RX1_ENABLE / RX2_ENABLE pins (GPIO 55/54, or TDD with GPIO 60 choosing the input).
      `orx_select` sets the pins (pin mode, TALISE_setRadioCtlPinMode) or TALISE_setRxTxEnable (SPI mode); with ORx BW above 200 MHz the
      input can only change through a new init (rpc_server.c already sequences that).
+   * Use cases (`use_case.c`, RPC `USE_CASE_SET`): `talise_init` gets a `kc705_radio_cfg_t` with the Tx mask,
+     ORx on/off, ORx input and ORx LO source. Map them onto `tx.txChannels`, `obsRx.obsRxChannelsEnable`
+     and `obsRx.obsRxLoSource` (UG p.263); for the AUX LO, call TALISE_setRfPllFrequency(TAL_AUX_PLL) with
+     the radio off (the server calls `set_lo(AUX)` right after the RF PLL step).
    * Init cals: do not set ORX_LO_DELAY or RX_LO_DELAY (UG Table 70). External LOL needs the PA
      loopback and is a separate, per-Tx run with TALISE_setTxToOrxMapping.
 3. `main.c`: the `kc705_bus_t` read/write callbacks add `KC705_MICROBLAZE_REG_BASE` (0x7C000000) to the

@@ -20,6 +20,7 @@ typedef struct {
     uint32_t tx_atten_mdb[2];
     uint32_t orx_index[2];      /* per ORx input */
     uint32_t orx_input;         /* KC705_ORX1 / KC705_ORX2: input of the single ORx path */
+    kc705_radio_cfg_t cfg;      /* channel / ORx LO setup from the last talise_init */
     uint32_t cal_done, cal_err, track_mask;
     uint32_t gpio, pa_mask, lna_mask;
     uint32_t clk_source;

@@ -50,6 +50,12 @@ KC705Device::KC705Device(const SoapySDR::Kwargs &kw)
     if (!orxIn.empty()) rpc.orxSelect(orxIn == "ORX2" || orxIn == "2" ? 1u : 0u);
     ranges_ = rpc.ranges();
     for (const auto &name : rpc.profileList()) profiles_.push_back(rpc.profileInfo(name));
+    useCases_ = rpc.useCaseList();
+    const std::string uc = kc705::argOr(args, "use_case", "");
+    if (!uc.empty() && uc != rpc.useCaseInfo().name) {
+        SoapySDR::logf(SOAPY_SDR_INFO, "KC705: use case %s (re-init)", uc.c_str());
+        rpc.useCaseSet(uc, profile);
+    }
     refreshProfile();
     if (!profile.empty() && profile != active_.name) {
         SoapySDR::logf(SOAPY_SDR_INFO, "KC705: loading profile %s (JESD re-link)", profile.c_str());
@@ -71,6 +77,7 @@ KC705Device::~KC705Device() = default;
 void KC705Device::refreshProfile()
 {
     active_ = dev_->rpc().profileInfo("");
+    useCase_ = dev_->rpc().useCaseInfo("");
     rate_ = dev_->sampleRate();
 }
 
@@ -113,6 +120,7 @@ SoapySDR::Kwargs KC705Device::getHardwareInfo() const
     } catch (...) {
     }
     k["profile"] = active_.name;
+    k["use_case"] = useCase_.name;
     return k;
 }
 
@@ -256,7 +264,13 @@ SoapySDR::Range KC705Device::getGainRange(const int direction, const size_t chan
 }
 
 // ------------------------------------------------------------------------------------------- frequency
-// Tx and ORx share the RF PLL in the supported profiles, so tuning one direction tunes both.
+// Tx and ORx share the RF PLL, so tuning one direction tunes both, except in use cases that put the ORx on
+// the AUX PLL: then RX tunes the AUX LO and TX the RF PLL.
+
+static uint32_t loFor(const kc705::UseCaseInfo &u, const int direction)
+{
+    return direction == SOAPY_SDR_RX && u.orxLo == KC705_LO_AUX_LO ? KC705_LO_AUX_LO : KC705_LO_RF_PLL;
+}
 
 void KC705Device::setFrequency(const int direction, const size_t channel, const double frequency, const SoapySDR::Kwargs &args)
 {
@@ -269,7 +283,7 @@ void KC705Device::setFrequency(const int direction, const size_t channel, const 
     checkChannel(direction, channel);
     if (name != "RF") throw std::runtime_error("KC705: unknown frequency component " + name);
     std::lock_guard<std::recursive_mutex> g(mu_);
-    dev_->rpc().setLo(KC705_LO_RF_PLL, uint64_t(std::llround(frequency)));
+    dev_->rpc().setLo(loFor(useCase_, direction), uint64_t(std::llround(frequency)));
 }
 
 double KC705Device::getFrequency(const int direction, const size_t channel) const { return getFrequency(direction, channel, "RF"); }
@@ -278,7 +292,7 @@ double KC705Device::getFrequency(const int direction, const size_t channel, cons
 {
     checkChannel(direction, channel);
     std::lock_guard<std::recursive_mutex> g(mu_);
-    return double(dev_->rpc().getLo(KC705_LO_RF_PLL));
+    return double(dev_->rpc().getLo(loFor(useCase_, direction)));
 }
 
 std::vector<std::string> KC705Device::listFrequencies(const int, const size_t) const { return {"RF"}; }
@@ -460,6 +474,8 @@ SoapySDR::ArgInfoList KC705Device::getSettingInfo() const
     };
     std::vector<std::string> names;
     for (auto &p : profiles_) names.push_back(p.name);
+    add("use_case", "Use case preset: channels, ORx LO source, calibrations (re-initialises the radio)",
+        SoapySDR::ArgInfo::STRING, useCase_.name, useCases_);
     add("profile", "Load a Talise profile (re-links JESD)", SoapySDR::ArgInfo::STRING, active_.name, names);
     add("burst_channels", "Tx channels of the burst waveform, e.g. 0,1", SoapySDR::ArgInfo::STRING, "0,1");
     add("burst_load", "Upload a waveform file to DDR3 (.cs16 or .cf32, channel-interleaved)", SoapySDR::ArgInfo::STRING, "");
@@ -506,7 +522,11 @@ void KC705Device::writeSetting(const std::string &key, const std::string &value)
 {
     std::lock_guard<std::recursive_mutex> g(mu_);
     auto &t = dev_->transport();
-    if (key == "profile") {
+    if (key == "use_case") {
+        if (rxStream_ || txStream_) throw std::runtime_error("KC705: close streams before changing the use case");
+        dev_->rpc().useCaseSet(value);
+        refreshProfile();
+    } else if (key == "profile") {
         if (rxStream_ || txStream_) throw std::runtime_error("KC705: close streams before loading a profile");
         dev_->rpc().profileLoad(value);
         refreshProfile();
@@ -559,6 +579,7 @@ std::string KC705Device::readSetting(const std::string &key) const
     std::lock_guard<std::recursive_mutex> g(mu_);
     auto &t = dev_->transport();
     if (key == "profile") return active_.name;
+    if (key == "use_case") return useCase_.name;
     if (key == "burst_status") {
         uint32_t s = t.read32(KC705_BURST_STATUS);
         std::string r;

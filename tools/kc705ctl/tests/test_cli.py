@@ -117,3 +117,18 @@ def test_orx_input(capsys, sim):
     assert d == {"orx_input": 2, "live_switch": False}
     assert js(capsys, sim, "orx-input", "1")["orx_input"] == 1
     assert js(capsys, sim, "status")["radio"] == "READY"
+
+
+def test_use_case(capsys, sim):
+    d = js(capsys, sim, "use-case", "list")
+    assert d["active"] == "dpd_2t1r"
+    assert [u["name"] for u in d["use_cases"]] == ["dpd_2t1r", "fdd_2t1r_split", "lp_1t1r", "orx_only", "tx_only"]
+    d = js(capsys, sim, "use-case", "set", "fdd_2t1r_split", "--profile", "sim_1m92")
+    assert d["use_case"]["orx_lo"] == "aux" and d["profile"] == "sim_1m92"
+    assert js(capsys, sim, "lo", "1.95G", "--aux")["freq_hz"] == 1950000000
+    assert js(capsys, sim, "status")["radio"] == "READY"
+    rc, o, _ = run(capsys, *sim, "use-case", "list")
+    assert rc == 0 and "* fdd_2t1r_split" in o
+    js(capsys, sim, "use-case", "set", "dpd_2t1r", "--profile", "sim_1m92")
+    rc, _, e = run(capsys, *sim, "lo", "1.95G", "--aux")
+    assert rc != 0 and "NOT_SUPPORTED" in e

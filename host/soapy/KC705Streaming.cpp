@@ -65,6 +65,12 @@ SoapySDR::Stream *KC705Device::setupStream(const int direction, const std::strin
     if (rxMode_ == "spectrum" && direction == SOAPY_SDR_RX)
         throw std::runtime_error("KC705: spectrum mode streams are not implemented yet; set rx_mode=iq");
     std::vector<size_t> chans = channelsIn.empty() ? std::vector<size_t>{0} : channelsIn;
+    if (direction == SOAPY_SDR_RX && !useCase_.orxEnable)
+        throw std::runtime_error("KC705: use case " + useCase_.name + " has no ORx");
+    if (direction == SOAPY_SDR_TX)
+        for (size_t c : chans)
+            if (c < 2 && !(useCase_.txMask & (1u << c)))
+                throw std::runtime_error("KC705: Tx" + std::to_string(c + 1) + " is off in use case " + useCase_.name);
     const auto hf = kc705::parseHostFormat(format);
     uint8_t wf = wireFormat_;
     auto it = args.find("wire_format");

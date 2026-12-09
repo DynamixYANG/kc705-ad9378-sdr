@@ -129,6 +129,16 @@ class RpcClient:
         _, w = self.call("PROFILE_INFO", put_str32(name))
         return {"name": get_str32(w[:8]), "sample_rate": w[8], "tx_bw": w[9], "orx_bw": w[10], "lane_rate_khz": w[11]}
 
+    def use_case_list(self):
+        _, w = self.call("USE_CASE_LIST")
+        return [get_str32(w[1 + 8 * i : 9 + 8 * i]) for i in range(w[0])]
+
+    def use_case_info(self, name=""):
+        _, w = self.call("USE_CASE_INFO", put_str32(name))
+        return {"name": get_str32(w[:8]), "tx_mask": w[8], "orx_enable": bool(w[9]),
+                "orx_lo": "aux" if w[10] == 1 else "rf_pll", "init_cal_mask": w[11], "track_cal_mask": w[12],
+                "profile": get_str32(w[13:21])}
+
     def ranges(self):
         _, w = self.call("GET_RANGES")
         s32 = lambda v: struct.unpack("<i", struct.pack("<I", v))[0]

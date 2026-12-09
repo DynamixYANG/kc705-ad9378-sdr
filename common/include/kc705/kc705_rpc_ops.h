@@ -53,6 +53,9 @@
 #define KC705_OP_LOAD_GAIN_TABLE 0x0034u  /* args: name:str32; reply: - */
 #define KC705_OP_ORX_SELECT 0x0036u  /* args: input; reply: -; job */
 #define KC705_OP_ORX_INPUT 0x0037u  /* args: -; reply: input, live_switch */
+#define KC705_OP_USE_CASE_LIST 0x0038u  /* args: -; reply: count, names:str32[count] */
+#define KC705_OP_USE_CASE_SET 0x0039u  /* args: name:str32, profile:str32; reply: -; job */
+#define KC705_OP_USE_CASE_INFO 0x003Au  /* args: name:str32; reply: name:str32, tx_mask, orx_enable, orx_lo, init_cal_mask, track_cal_mask, profile:str32 */
 #define KC705_OP_GET_RANGES 0x0035u  /* args: -; reply: tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb, orx_index_min, orx_index_max, orx_gain_min_mdb, orx_gain_max_mdb, lo_min_hz:u64, lo_max_hz:u64 */
 #define KC705_OP_CAL_RUN 0x0040u  /* args: init_cal_mask; reply: -; job */
 #define KC705_OP_CAL_STATUS 0x0041u  /* args: -; reply: done_mask, error_mask */

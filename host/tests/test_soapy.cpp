@@ -166,3 +166,33 @@ TEST_F(Soapy, OrxInputAntenna)
 }
 
 TEST_F(Soapy, SpectrumModeNeedsImage) { EXPECT_THROW(dev->writeSetting("rx_mode", "spectrum"), std::exception); }
+
+TEST_F(Soapy, UseCaseSetting)
+{
+    bool found = false;
+    for (const auto &a : dev->getSettingInfo())
+        if (a.key == "use_case") {
+            found = true;
+            EXPECT_EQ(a.options.size(), 5u); // shown as a drop-down by Soapy GUIs
+            EXPECT_EQ(a.value, "dpd_2t1r");
+        }
+    EXPECT_TRUE(found);
+    EXPECT_EQ(dev->getHardwareInfo()["use_case"], "dpd_2t1r");
+
+    // separate ORx LO: RX tunes the AUX PLL, TX the RF PLL
+    dev->writeSetting("use_case", "fdd_2t1r_split");
+    EXPECT_EQ(dev->readSetting("use_case"), "fdd_2t1r_split");
+    dev->setFrequency(SOAPY_SDR_TX, 0, 2140e6);
+    dev->setFrequency(SOAPY_SDR_RX, 0, 1950e6);
+    EXPECT_EQ(dev->getFrequency(SOAPY_SDR_TX, 0), 2140e6);
+    EXPECT_EQ(dev->getFrequency(SOAPY_SDR_RX, 0), 1950e6);
+
+    dev->writeSetting("use_case", "tx_only");
+    EXPECT_THROW(dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0}), std::exception);
+    EXPECT_THROW(dev->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1}), std::exception);
+    auto *tx = dev->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0});
+    EXPECT_THROW(dev->writeSetting("use_case", "lp_1t1r"), std::exception); // streams open
+    dev->closeStream(tx);
+    dev->writeSetting("use_case", "lp_1t1r");
+    EXPECT_EQ(dev->readSetting("profile"), "tx245_orx245");
+}

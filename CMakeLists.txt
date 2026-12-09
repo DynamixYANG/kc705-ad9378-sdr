@@ -24,6 +24,7 @@ endif()
 # Firmware RPC core + simulated radio, compiled for the host (used by the device model)
 add_library(kc705_cfgd_sim STATIC
     firmware/kc705-cfgd/src/rpc_server.c
+    firmware/kc705-cfgd/src/use_case.c
     firmware/kc705-cfgd/src/radio_sim.c)
 target_include_directories(kc705_cfgd_sim PUBLIC common/include firmware/kc705-cfgd/src)
 

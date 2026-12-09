@@ -56,15 +56,16 @@ static int clocks_init(void *c)
     if (!e) R(c)->clocks_up = 1;
     return e;
 }
-static int talise_init(void *c, const kc705_profile_t *p, uint32_t orx_input)
+static int talise_init(void *c, const kc705_profile_t *p, const kc705_radio_cfg_t *cfg)
 {
     kc705_radio_sim_t *r = R(c);
     int e;
     unsigned i;
     if (!r->clocks_up) return -(int)KC705_RPC_ST_NOT_READY;
     if ((e = fail(r, KC705_STEP_TALISE_INIT))) return e;
-    if (orx_input > KC705_ORX2) return -(int)KC705_RPC_ST_BAD_ARG;
-    r->orx_input = orx_input;
+    if (cfg->orx_input > KC705_ORX2 || cfg->tx_mask > 3u) return -(int)KC705_RPC_ST_BAD_ARG;
+    r->orx_input = cfg->orx_input;
+    r->cfg = *cfg;
     r->talise_up = 1;
     r->arm_up = 0;
     r->linked = 0;

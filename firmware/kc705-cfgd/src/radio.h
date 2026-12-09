@@ -76,6 +76,30 @@ typedef struct {
 /* ORx input can be changed while the radio runs only up to 200 MHz ORx bandwidth (user guide p.222) */
 #define KC705_ORX_LIVE_SWITCH_MAX_BW_HZ 200000000u
 
+/* Channel / LO setup applied at TALISE_INIT (from the active use case and ORx input).
+ * radio_talise.c maps it onto the init structure: tx.txChannels, obsRx.obsRxChannelsEnable,
+ * obsRx.obsRxLoSource (TAL_OBSLO_RF_PLL / TAL_OBSLO_AUX_PLL, user guide p.263 Table 121). */
+typedef struct {
+    uint32_t tx_mask;    /* bit0 Tx1, bit1 Tx2 */
+    uint32_t orx_enable; /* 0 = ORx path off (no Tx tracking cals possible) */
+    uint32_t orx_input;  /* KC705_ORX1 / KC705_ORX2 */
+    uint32_t orx_lo;     /* KC705_LO_RF_PLL (shares the Tx LO) or KC705_LO_AUX_LO (own LO) */
+} kc705_radio_cfg_t;
+
+/* Use case presets (USE_CASE_SET). Table and the reasoning behind each entry: use_case.c. */
+typedef struct {
+    const char *name;
+    const char *desc;
+    const char *profile; /* recommended profile */
+    kc705_radio_cfg_t cfg; /* orx_input is ignored: the current ORX_SELECT choice is kept */
+    uint32_t init_cals;
+    uint32_t track_cals;
+} kc705_use_case_t;
+
+extern const kc705_use_case_t kc705_use_cases[];
+extern const unsigned kc705_use_case_count;
+#define KC705_DEFAULT_USE_CASE 0u
+
 typedef struct {
     uint32_t tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb;
     uint32_t orx_index_min, orx_index_max;
@@ -86,9 +110,9 @@ typedef struct {
 typedef struct kc705_radio_ops {
     /* bring-up steps, called in order by the INIT / PROFILE_LOAD jobs */
     int (*clocks_init)(void *ctx);
-    /* reset, TALISE_initialize, CLKPLL lock, multi-chip sync (SYSREF pulses), CLKPLL lock again;
-     * orx_input selects the ORx input for the whole session when the profile cannot switch live */
-    int (*talise_init)(void *ctx, const kc705_profile_t *profile, uint32_t orx_input);
+    /* reset, TALISE_initialize, CLKPLL lock, multi-chip sync (SYSREF pulses), CLKPLL lock again.
+     * cfg->orx_input selects the ORx input for the whole session when the profile cannot switch live */
+    int (*talise_init)(void *ctx, const kc705_profile_t *profile, const kc705_radio_cfg_t *cfg);
     int (*arm_load)(void *ctx);
     int (*rf_pll)(void *ctx, uint64_t hz); /* incl. optional RF PLL phase-sync sequence after lock */
     int (*init_cals)(void *ctx, uint32_t mask);

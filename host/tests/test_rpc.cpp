@@ -231,3 +231,70 @@ TEST(Rpc, OneOrxStreamOnAd9378_2)
     EXPECT_THROW(dev.makeRx({1}, HostFormat::CS16, KC705_FORMAT_SC16, 4096), Error);
     EXPECT_NO_THROW(dev.makeRx({0}, HostFormat::CS16, KC705_FORMAT_SC16, 4096));
 }
+
+TEST(Rpc, UseCasePresets)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    auto &r = dev.rpc();
+    auto names = r.useCaseList();
+    ASSERT_EQ(names.size(), 5u);
+    EXPECT_EQ(names[0], "dpd_2t1r");
+    UseCaseInfo u = r.useCaseInfo();
+    EXPECT_EQ(u.name, "dpd_2t1r"); // boot default: both Tx, ORx on the Tx LO
+    EXPECT_EQ(u.txMask, 3u);
+    EXPECT_TRUE(u.orxEnable);
+    EXPECT_EQ(u.orxLo, uint32_t(KC705_LO_RF_PLL));
+    EXPECT_EQ(r.profileInfo().name, "tx245_orx245"); // boot keeps the default profile
+
+    // the AUX PLL belongs to the ARM unless the use case puts the ORx on it
+    try {
+        r.setLo(KC705_LO_AUX_LO, 1800000000ull);
+        FAIL() << "expected NOT_SUPPORTED";
+    } catch (const RpcError &e) {
+        EXPECT_EQ(e.status, KC705_RPC_ST_NOT_SUPPORTED);
+    }
+
+    r.useCaseSet("fdd_2t1r_split");
+    EXPECT_TRUE(r.status().ready);
+    u = r.useCaseInfo();
+    EXPECT_EQ(u.name, "fdd_2t1r_split");
+    EXPECT_EQ(u.orxLo, uint32_t(KC705_LO_AUX_LO));
+    EXPECT_EQ(r.trackCalGet(), u.trackCals);
+    EXPECT_EQ(r.profileInfo().name, "tx245_orx245");
+    r.setLo(KC705_LO_RF_PLL, 2140000000ull);
+    r.setLo(KC705_LO_AUX_LO, 1950000000ull);
+    EXPECT_EQ(r.getLo(KC705_LO_RF_PLL), 2140000000ull);
+    EXPECT_EQ(r.getLo(KC705_LO_AUX_LO), 1950000000ull);
+
+    // Tx only: no ORx, Tx2 off
+    r.useCaseSet("tx_only");
+    EXPECT_TRUE(r.status().ready);
+    r.setTxAtten(0, 10000);
+    EXPECT_THROW(r.setTxAtten(1, 10000), RpcError);
+    EXPECT_THROW(r.setOrxGainIndex(0, 245), RpcError);
+    EXPECT_THROW(r.orxSelect(1), RpcError);
+    EXPECT_EQ(r.trackCalGet(), 0u);
+
+    // ORx only, with an explicit profile override
+    r.useCaseSet("orx_only", "tx491_orx491");
+    EXPECT_EQ(r.profileInfo().name, "tx491_orx491");
+    EXPECT_THROW(r.setTxAtten(0, 10000), RpcError);
+    r.setOrxGainIndex(0, 245);
+
+    EXPECT_THROW(r.useCaseSet("nope"), RpcError);
+    EXPECT_THROW(r.useCaseSet("lp_1t1r", "nope"), RpcError);
+}
+
+TEST(Rpc, UseCaseBeforeInitIsApplied)
+{
+    auto m = model(false);
+    Device dev(makeMockTransport(m));
+    auto &r = dev.rpc();
+    r.useCaseSet("dpd_2t1r"); // recommended profile: 491.52 MSPS
+    EXPECT_FALSE(r.status().ready);
+    r.init("", 5.0);
+    EXPECT_TRUE(r.status().ready);
+    EXPECT_EQ(r.profileInfo().name, "tx491_orx491");
+    EXPECT_EQ(dev.sampleRate(), 491520000.0);
+}

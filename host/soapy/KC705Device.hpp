@@ -132,6 +132,8 @@ private:
     size_t numOrx_ = 1; // SYS.CAPS.NUM_ORX: ORx streams (1 on the AD9378-2)
     std::vector<kc705::ProfileInfo> profiles_;
     kc705::ProfileInfo active_;
+    kc705::UseCaseInfo useCase_;
+    std::vector<std::string> useCases_;
     double rate_ = 0;
     uint8_t wireFormat_ = 0;
     std::string clockSource_ = "internal", timeSource_ = "internal";

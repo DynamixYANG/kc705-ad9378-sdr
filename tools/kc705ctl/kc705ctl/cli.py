@@ -166,6 +166,33 @@ def cmd_profile(args, dev):
         out(args, dev.rpc.profile_info())
 
 
+def _use_case_line(u, active):
+    tx = "+".join(f"Tx{i + 1}" for i in range(2) if u["tx_mask"] & (1 << i)) or "no Tx"
+    orx = ("ORx on " + ("AUX LO" if u["orx_lo"] == "aux" else "Tx LO")) if u["orx_enable"] else "no ORx"
+    return (f"{'*' if u['name'] == active else ' '} {u['name']:16} {tx:8} {orx:15} profile {u['profile']:14}"
+            f" init 0x{u['init_cal_mask']:05x} track 0x{u['track_cal_mask']:02x}")
+
+
+def cmd_use_case(args, dev):
+    """Use case presets: Tx / ORx enables, ORx LO source, calibration masks, recommended profile."""
+    if args.op == "list":
+        names = dev.rpc.use_case_list()
+        active = dev.rpc.use_case_info()["name"]
+        if args.json:
+            out(args, {"use_cases": [dev.rpc.use_case_info(n) for n in names], "active": active})
+        else:
+            for n in names:
+                print(_use_case_line(dev.rpc.use_case_info(n), active))
+    elif args.op == "info":
+        out(args, dev.rpc.use_case_info(args.name or ""))
+    elif args.op == "set":
+        if not args.name:
+            raise SystemExit("use-case set needs a name (see 'use-case list')")
+        dev.rpc.job("USE_CASE_SET", put_str32(args.name) + put_str32(args.profile or ""), timeout=args.timeout,
+                    progress=progress_printer(args))
+        out(args, {"use_case": dev.rpc.use_case_info(), "profile": dev.rpc.profile_info()["name"]})
+
+
 def cmd_lo(args, dev):
     which = LO["AUX_LO"] if args.aux else LO["RF_PLL"]
     if args.freq is not None:
@@ -342,6 +369,11 @@ def build_parser():
     s = add("profile", cmd_profile, "list / show / load Talise profiles")
     s.add_argument("op", choices=["list", "info", "load"])
     s.add_argument("name", nargs="?")
+    s.add_argument("--timeout", type=float, default=120)
+    s = add("use-case", cmd_use_case, "list / show / set use case presets (re-initialises the radio)")
+    s.add_argument("op", choices=["list", "info", "set"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--profile", help="override the preset's recommended profile")
     s.add_argument("--timeout", type=float, default=120)
     s = add("lo", cmd_lo, "get or set the LO frequency")
     s.add_argument("freq", nargs="?", help="e.g. 2.4G, 915M, 3500000000")
