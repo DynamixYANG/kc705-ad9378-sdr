@@ -171,19 +171,28 @@ def _link(args, dev):
     return link_mod.detect(dev.t, args.link)
 
 
-def _fmt_label(fmts):
-    return ",".join(fmts) if fmts else "burst only"
+def _max_log2(dev):
+    bit = regmap.REGS["SYS.CAPS"][3]["RESAMP"][0]
+    return 3 if (dev.read("SYS.CAPS") >> bit) & 1 else 0
+
+
+def _rate_label(rate, profile_rate):
+    if rate <= 0:
+        return "burst only"
+    return f"{rate / 1e6:g}" + ("" if rate == profile_rate else f" (/{round(profile_rate / rate)})")
 
 
 def _use_case_stream(args, dev, u, rate=None):
+    """Highest host rate (MSPS) that streams continuously in sc16 for use case u, using FPGA resampling."""
     if rate is None:
         rate = dev.rpc.profile_info(u["profile"])["sample_rate"]
     n_tx = bin(u["tx_mask"]).count("1")
-    return link_mod.stream_formats(_link(args, dev), rate, n_tx, 1 if u["orx_enable"] else 0)
+    return link_mod.max_host_rate(_link(args, dev), rate, n_tx, 1 if u["orx_enable"] else 0, _max_log2(dev))
 
 
 def cmd_link(args, dev):
-    """Host link capacity and which use case / profile / wire format combinations stream continuously."""
+    """Host link capacity and the highest sc16 host rate per use case and profile (FPGA interpolation /
+    decimation by 1, 2, 4 or 8 keeps the converters at the profile rate)."""
     l = _link(args, dev)
     profiles = [dev.rpc.profile_info(n) for n in dev.rpc.profile_list()]
     table = {}
@@ -191,13 +200,32 @@ def cmd_link(args, dev):
         u = dev.rpc.use_case_info(n)
         table[n] = {p["name"]: _use_case_stream(args, dev, u, p["sample_rate"]) for p in profiles}
     if args.json:
-        out(args, {"link": l, "stream_formats": table})
+        out(args, {"link": l, "max_host_rate": table})
         return
     print(f"host link: {l['desc']} ({l['how']}), {l['bytes_per_sec'] / 1e9:.2f} GB/s per direction for samples")
-    print("continuous streaming per use case and profile (DDR3 bursts run at any rate):")
-    print(f"  {'':16}" + "".join(f"{p['name']:>16}" for p in profiles))
+    print("highest continuous sc16 host rate, MSPS (/N = FPGA rate conversion; DDR3 bursts run at the profile rate):")
+    print(f"  {'':16}" + "".join(f"{p['name']:>18}" for p in profiles))
     for n, row in table.items():
-        print(f"  {n:16}" + "".join(f"{_fmt_label(row[p['name']]):>16}" for p in profiles))
+        print(f"  {n:16}" + "".join(f"{_rate_label(row[p['name']], p['sample_rate']):>18}" for p in profiles))
+
+
+RATE_LOG2 = {1: 0, 2: 1, 4: 2, 8: 3}
+
+
+def cmd_rate(args, dev):
+    """FPGA rate conversion between the profile rate and the host: Tx interpolation, ORx decimation."""
+    if args.tx is not None or args.orx is not None:
+        if not _max_log2(dev):
+            raise SystemExit("this FPGA image has no rate conversion (SYS.CAPS.RESAMP)")
+        if args.tx is not None:
+            dev.write("TX.INTERP", RATE_LOG2[args.tx])
+        if args.orx is not None:
+            dev.write("ORX.DECIM", RATE_LOG2[args.orx])
+    fs = dev.rpc.profile_info()["sample_rate"]
+    ti, od = 1 << (dev.read("TX.INTERP") & 3), 1 << (dev.read("ORX.DECIM") & 3)
+    d = {"profile_rate": fs, "tx_interp": ti, "orx_decim": od, "tx_host_rate": fs / ti, "orx_host_rate": fs / od}
+    out(args, d, f"profile {fs / 1e6:g} MSPS  Tx host {fs / ti / 1e6:g} MSPS (x{ti} in FPGA)"
+                 f"  ORx host {fs / od / 1e6:g} MSPS (/{od} in FPGA)")
 
 
 def _use_case_line(u, active, stream=None):
@@ -205,7 +233,7 @@ def _use_case_line(u, active, stream=None):
     orx = ("ORx on " + ("AUX LO" if u["orx_lo"] == "aux" else "Tx LO")) if u["orx_enable"] else "no ORx"
     return (f"{'*' if u['name'] == active else ' '} {u['name']:16} {tx:8} {orx:15} profile {u['profile']:14}"
             f" init 0x{u['init_cal_mask']:05x} track 0x{u['track_cal_mask']:02x}"
-            + ("" if stream is None else f"  stream {_fmt_label(stream)}"))
+            + ("" if stream is None else f"  stream <= {stream / 1e6:g} MSPS sc16" if stream else "  burst only"))
 
 
 def cmd_use_case(args, dev):
@@ -215,12 +243,12 @@ def cmd_use_case(args, dev):
         active = dev.rpc.use_case_info()["name"]
         infos = [dev.rpc.use_case_info(n) for n in names]
         for u in infos:
-            u["stream_formats"] = _use_case_stream(args, dev, u)
+            u["max_host_rate"] = _use_case_stream(args, dev, u)
         if args.json:
             out(args, {"use_cases": infos, "active": active})
         else:
             for u in infos:
-                print(_use_case_line(u, active, u["stream_formats"]))
+                print(_use_case_line(u, active, u["max_host_rate"]))
     elif args.op == "info":
         out(args, dev.rpc.use_case_info(args.name or ""))
     elif args.op == "set":
@@ -410,7 +438,10 @@ def build_parser():
     s.add_argument("op", choices=["list", "info", "load"])
     s.add_argument("name", nargs="?")
     s.add_argument("--timeout", type=float, default=120)
-    add("link", cmd_link, "host link capacity and which use cases / profiles / formats stream continuously")
+    add("link", cmd_link, "host link capacity and the highest streaming host rate per use case / profile")
+    s = add("rate", cmd_rate, "show / set FPGA Tx interpolation and ORx decimation (host rate = profile rate / N)")
+    s.add_argument("--tx", type=int, choices=[1, 2, 4, 8], help="Tx interpolation factor")
+    s.add_argument("--orx", type=int, choices=[1, 2, 4, 8], help="ORx decimation factor")
     s = add("use-case", cmd_use_case, "list / show / set use case presets (re-initialises the radio)")
     s.add_argument("op", choices=["list", "info", "set"])
     s.add_argument("name", nargs="?")

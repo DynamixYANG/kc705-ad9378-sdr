@@ -55,9 +55,12 @@ public:
     size_t mtu() const; // samples per packet
     const StreamStats &stats() const { return stats_; }
     uint8_t chanMask() const { return mask_; }
+    // device ticks between consecutive samples: 2^ORX.DECIM (read at start)
+    uint64_t tickStride() const { return stride_; }
 
 private:
     int fetch(long timeoutUs);
+    uint64_t stride_ = 1;
 
     Transport &t_;
     std::vector<size_t> chans_;
@@ -97,8 +100,11 @@ public:
 
     // Used by the burst loader: no SOB/EOB/time semantics, just send raw payload.
     void setRawMode(bool raw) { raw_ = raw; }
+    // device ticks between consecutive samples: 2^TX.INTERP (read at start)
+    uint64_t tickStride() const { return stride_; }
 
 private:
+    uint64_t stride_ = 1;
     bool sendStaged(long timeoutUs, bool eob);
 
     Transport &t_;

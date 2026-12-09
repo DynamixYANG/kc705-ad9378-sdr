@@ -5,6 +5,7 @@
 #include <SoapySDR/Modules.hpp>
 #include <SoapySDR/Time.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -52,7 +53,7 @@ TEST_F(Soapy, TuneGainRate)
     EXPECT_TRUE(dev->getIQBalanceMode(SOAPY_SDR_RX, 0));
     EXPECT_THROW(dev->setGain(SOAPY_SDR_RX, 1, 0.0), std::exception);
     auto rates = dev->listSampleRates(SOAPY_SDR_RX, 0);
-    EXPECT_EQ(rates.size(), 3u);
+    EXPECT_EQ(rates.size(), 9u); // 3 profile rates x FPGA factors 1, 2, 4, 8 (overlapping)
     EXPECT_DOUBLE_EQ(dev->getSampleRate(SOAPY_SDR_RX, 0), 245.76e6);
     EXPECT_DOUBLE_EQ(dev->getBandwidth(SOAPY_SDR_RX, 0), 200e6);
     dev->setSampleRate(SOAPY_SDR_RX, 0, 491.52e6);
@@ -204,25 +205,70 @@ TEST(SoapyLink, LimitsStreamsToTheHostLink)
     auto *d = SoapySDR::Device::make("driver=kc705,transport=mock,realtime=0,link=pcie:2:4");
     EXPECT_EQ(d->getHardwareInfo()["link"], "PCIe Gen2 x4 (set by link=)");
     EXPECT_EQ(d->readSensor("link_capacity"), "1600");
-    EXPECT_EQ(d->readSetting("stream_formats"), "sc12"); // 2 Tx at 245.76 MSPS: sc16 needs 1.97 GB/s
+    // 2 Tx at 245.76 MSPS: sc16 needs 1.97 GB/s, so the Tx host rate must be decimated by 2 in the FPGA
+    EXPECT_EQ(d->readSetting("stream_rates"), "tx 122.88,61.44,30.72; orx 245.76,122.88,61.44,30.72");
     EXPECT_THROW(d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1}), std::exception);
-    auto *tx = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1}, {{"wire_format", "sc12"}});
+    try {
+        d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1});
+    } catch (const std::exception &e) {
+        EXPECT_NE(std::string(e.what()).find("122.88 MSPS (FPGA interpolation by 2)"), std::string::npos) << e.what();
+    }
+    d->setSampleRate(SOAPY_SDR_TX, 0, 122.88e6);
+    EXPECT_DOUBLE_EQ(d->getSampleRate(SOAPY_SDR_TX, 0), 122.88e6);
+    EXPECT_DOUBLE_EQ(d->getSampleRate(SOAPY_SDR_RX, 0), 245.76e6); // per direction
+    EXPECT_EQ(d->readSetting("profile"), "tx245_orx245");           // no re-link: same profile, FPGA x2
+    EXPECT_LE(d->getBandwidth(SOAPY_SDR_TX, 0), 0.8 * 122.88e6 + 1);
+    auto *tx = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1}); // sc16 kept
     d->closeStream(tx);
-    tx = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0}); // one channel fits sc16
+    // sc12 stays an explicit user choice
+    d->setSampleRate(SOAPY_SDR_TX, 0, 245.76e6);
+    tx = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CS16, {0, 1}, {{"wire_format", "sc12"}});
     d->closeStream(tx);
     bool labelled = false;
     for (const auto &a : d->getSettingInfo())
         if (a.key == "profile")
-            for (const auto &n : a.optionNames) labelled |= n == "tx491_orx491 (burst only)";
+            for (const auto &n : a.optionNames) labelled |= n == "tx491_orx491 (stream <= 122.88 MSPS)";
     EXPECT_TRUE(labelled);
-    // a rate that cannot stream is still selectable for DDR3 bursts
-    d->writeSetting("profile", "tx491_orx491");
-    EXPECT_EQ(d->readSetting("stream_formats"), "none (burst only)");
-    EXPECT_THROW(d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0}), std::exception);
+    // 491.52 MSPS is in the list, and its /8 rate pulls in that profile only when no lower factor fits
+    const auto rates = d->listSampleRates(SOAPY_SDR_RX, 0);
+    EXPECT_NE(std::find(rates.begin(), rates.end(), 491.52e6), rates.end());
+    EXPECT_NE(std::find(rates.begin(), rates.end(), 30.72e6), rates.end());
+    d->setSampleRate(SOAPY_SDR_RX, 0, 491.52e6);
+    EXPECT_EQ(d->readSetting("profile"), "tx491_orx491");
+    EXPECT_THROW(d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0}), std::exception); // 1.97 GB/s
+    d->setSampleRate(SOAPY_SDR_RX, 0, 245.76e6); // now /2 of the loaded profile, no re-link
+    EXPECT_EQ(d->readSetting("profile"), "tx491_orx491");
+    auto *rx = d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0});
+    d->closeStream(rx);
     SoapySDR::Device::unmake(d);
 
     d = SoapySDR::Device::make("driver=kc705,transport=mock,realtime=0,link=sfp:10000");
     d->writeSetting("use_case", "lp_1t1r");
-    EXPECT_EQ(d->readSetting("stream_formats"), "sc16,sc12");
+    EXPECT_EQ(d->readSetting("stream_rates"), "tx 245.76,122.88,61.44,30.72; orx 245.76,122.88,61.44,30.72");
+    SoapySDR::Device::unmake(d);
+}
+
+TEST(SoapyResample, DecimatedRxTimestampsAdvanceInProfileTicks)
+{
+    SoapySDR::loadModule(KC705_MODULE_PATH);
+    auto *d = SoapySDR::Device::make("driver=kc705,transport=mock,realtime=0");
+    d->setSampleRate(SOAPY_SDR_RX, 0, d->getSampleRate(SOAPY_SDR_RX, 0) / 4);
+    const double fs = d->getSampleRate(SOAPY_SDR_RX, 0);
+    auto *rx = d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {0});
+    d->activateStream(rx);
+    std::vector<int16_t> buf(2 * 4096);
+    void *bufs[] = {buf.data()};
+    int flags = 0;
+    long long t0 = 0, t1 = 0;
+    int n = 0;
+    for (int i = 0; i < 50 && n <= 0; i++) n = d->readStream(rx, bufs, 1024, flags, t0, 100000);
+    ASSERT_GT(n, 0);
+    int m = 0;
+    for (int i = 0; i < 50 && m <= 0; i++) m = d->readStream(rx, bufs, 1024, flags, t1, 100000);
+    ASSERT_GT(m, 0);
+    // consecutive reads: the second starts n host samples (= 4n profile ticks) later
+    EXPECT_NEAR(double(t1 - t0), n * 1e9 / fs, 2.0);
+    d->deactivateStream(rx);
+    d->closeStream(rx);
     SoapySDR::Device::unmake(d);
 }

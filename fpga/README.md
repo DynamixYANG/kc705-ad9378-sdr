@@ -69,6 +69,9 @@ cd fpga/tb && python3 -m pytest -q test_*.py
 
 覆盖：寄存器读写/读掩码、时间基准与 PPS、TDD、Tx 定时发送、ORx 打包、UDP 控制/数据通路（含 ARP、DISCOVER）、
 DDR3 突发上传→触发播放+采集→回读，以及整链 Tx → 数字回环 → ORx 的逐样点比对。
+`test_resample.py` 和 `test_dp_core.py::test_resample_loopback` 覆盖 FPGA 速率转换（`rtl/dsp/`：ORx 抽取、
+Tx 内插 /2 /4 /8，39 抽头半带级联）：通带增益、混叠/镜像抑制、输出速率、时间戳延迟补偿。
+半带系数由 `scripts/design_halfband.py` 生成，`--check` 校验 `hb_coef.vh`。速率转换未跑过 Vivado 时序。
 
 ## 四、地址与引脚（固件 / 主机需要的信息）
 

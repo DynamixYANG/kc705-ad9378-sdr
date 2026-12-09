@@ -77,7 +77,10 @@ SoapySDR::Stream *KC705Device::setupStream(const int direction, const std::strin
     if (it != args.end()) wf = it->second == "sc12" ? KC705_FORMAT_SC12 : KC705_FORMAT_SC16;
 
     // continuous streams must fit the host link (DDR3 bursts are not limited by it)
-    const std::string over = kc705::checkStreamFits(link_, direction == SOAPY_SDR_TX, rate_, chans.size(), wf);
+    if (direction == SOAPY_SDR_RX && rxLog2_ && chans.size() > 1)
+        throw std::runtime_error("KC705: FPGA decimation carries one ORx stream");
+    const std::string over =
+        kc705::checkStreamFits(link_, direction == SOAPY_SDR_TX, hostRate(direction), chans.size(), wf, rate_);
     if (!over.empty()) throw std::runtime_error("KC705: " + over);
 
     auto *h = new StreamHandle;

@@ -258,6 +258,48 @@ async def test_burst_play_capture_readback(dut):
     assert await tb.rd("BURST.ERR_COUNT") == 0
 
 
+@cocotb.test()
+async def test_resample_loopback(dut):
+    """TX.INTERP x2 and ORX.DECIM /2 through the digital loopback: a Tx impulse sent for time T comes back
+    stamped T (both filter delays compensated), and ORx samples are 2 ticks apart."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    await tb.wr("ORX.SRC", 2)
+    await tb.wr("ORX.PKT_BYTES", 512)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr("TX.INTERP", 1)
+    await tb.wr("ORX.DECIM", 1)
+    assert await tb.rd("TX.INTERP") == 1 and await tb.rd("ORX.DECIM") == 1
+    await tb.wr("TX.CTRL", 1)
+    D = 2
+    T = ((await tb.now()) + 8000) & ~7
+    words = [30000] + [0] * 63                      # host sample 0 of Tx1 = impulse, rest zero
+    tb.send_tx(words, ts=T)
+    nsamp = 256
+    await tb.wr64("ORX.NUM_SAMPS", nsamp)
+    await tb.wr64("ORX.START_TIME", T - 200)
+    await tb.wr("ORX.CTRL", 0b101)
+    pkts = await tb.packets(2)
+    samples = []
+    for h, ws in pkts:
+        assert h["chan_mask"] == 1
+        for k, w in enumerate(ws):
+            for j in range(4):
+                v = (w >> (32 * j)) & 0xFFFF
+                samples.append((h["ts"] + (4 * k + j) * D, v - 0x10000 if v & 0x8000 else v))
+    ts = [t for t, _ in samples]
+    assert all(b - a == D for a, b in zip(ts, ts[1:]))
+    assert len(samples) == nsamp
+    pk = max(samples, key=lambda p: abs(p[1]))
+    dut._log.info("loopback impulse sent for %d, peak %d stamped %d", T, pk[1], pk[0])
+    assert abs(pk[0] - T) <= 2 * D, (pk, T)
+    assert pk[1] > 10000
+    await tb.wr("ORX.CTRL", 0)
+    await tb.wr("TX.INTERP", 0)
+    await tb.wr("ORX.DECIM", 0)
+
+
 def test_dp_core():
     E, X = ETH, AXIS
     eth = ["eth_mac_10g_fifo", "eth_mac_10g", "axis_xgmii_rx_64", "axis_xgmii_tx_64", "lfsr", "eth_axis_rx",
@@ -269,12 +311,14 @@ def test_dp_core():
     rtl = ["kc705_dp_core.v", "regs/kc705_regs.v", "common/cdc.v", "dp/orx_packetizer.v", "dp/tx_engine.v",
            "dp/sc12_pack.v", "dp/sc12_unpack.v", "dp/timekeeper.v", "dp/tdd_ctrl.v", "dp/credit_gen.v",
            "dp/transport_mux.v", "dp/iq_chan.v", "burst/burst_engine.v", "burst/burst_dma.v",
-           "xport/udp_xport.v", "xport/udp_ctrl.v"]
+           "xport/udp_xport.v", "xport/udp_ctrl.v",
+           "dsp/hb_dec.v", "dsp/hb_int.v", "dsp/orx_decim.v", "dsp/tx_interp.v"]
     run("kc705_dp_core", [RTL / f for f in rtl] + [E / f"{n}.v" for n in eth] + [X / f"{n}.v" for n in axis],
         "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500,
                                     # 2 ORx slots to exercise the generic packer; the AD9378-2 image uses
                                     # the default CAPS (1 ORx stream), covered by test_kc705_regs
-                                    "CAPS": 0x0000221F})
+                                    "CAPS": 0x0000225F},
+        includes=[RTL / "common", RTL / "dsp"])
 
 
 if __name__ == "__main__":

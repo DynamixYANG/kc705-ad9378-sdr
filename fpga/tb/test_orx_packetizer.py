@@ -21,6 +21,7 @@ async def setup(dut, ready_prob=1.0):
     dut.num_samps.value = 0
     dut.chan_mask.value = 3
     dut.pkt_bytes.value = 1024
+    dut.tpw_log2.value = 0
     dut.time_now.value = 0
     dut.s_time.value = 0
     dut.s_data.value = 0

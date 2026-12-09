@@ -137,13 +137,22 @@ def test_use_case(capsys, sim):
 def test_link(capsys, sim):
     d = js(capsys, sim, "--link", "pcie:2:4", "link")
     assert d["link"]["desc"] == "PCIe Gen2 x4" and d["link"]["bytes_per_sec"] == 1.6e9
-    t = d["stream_formats"]
-    assert t["dpd_2t1r"]["tx245_orx245"] == ["sc12"]  # 2 Tx sc16 = 1.97 GB/s
-    assert t["dpd_2t1r"]["tx491_orx491"] == []  # burst only
-    assert t["lp_1t1r"]["tx491_orx491"] == ["sc12"]
-    assert t["orx_only"]["tx245_orx245"] == ["sc16", "sc12"]
-    d = js(capsys, sim, "--link", "sfp:10000", "use-case", "list")
-    by = {u["name"]: u["stream_formats"] for u in d["use_cases"]}
-    assert by["dpd_2t1r"] == [] and by["lp_1t1r"] == ["sc16", "sc12"]
-    rc, o, _ = run(capsys, *sim, "--link", "pcie:2:8", "link")
-    assert rc == 0 and "PCIe Gen2 x8" in o and "burst only" not in o.splitlines()[0]
+    t = d["max_host_rate"]
+    assert t["dpd_2t1r"]["tx245_orx245"] == 122.88e6  # 2 Tx sc16 at 245.76 = 1.97 GB/s -> FPGA /2
+    assert t["dpd_2t1r"]["tx491_orx491"] == 122.88e6  # /4
+    assert t["lp_1t1r"]["tx491_orx491"] == 245.76e6
+    assert t["orx_only"]["tx245_orx245"] == 245.76e6
+    d = js(capsys, sim, "--link", "sfp:1000", "use-case", "list")
+    by = {u["name"]: u["max_host_rate"] for u in d["use_cases"]}
+    assert by["lp_1t1r"] == 30.72e6
+    rc, o, _ = run(capsys, *sim, "--link", "pcie:2:4", "link")
+    assert rc == 0 and "PCIe Gen2 x4" in o and "122.88 (/2)" in o
+
+
+def test_rate(capsys, sim):
+    d = js(capsys, sim, "rate", "--tx", "2", "--orx", "4")
+    assert d["tx_interp"] == 2 and d["orx_decim"] == 4
+    assert d["orx_host_rate"] == d["profile_rate"] / 4
+    assert js(capsys, sim, "reg", "read", "ORX.DECIM")["value"] == "0x00000002"
+    d = js(capsys, sim, "rate", "--tx", "1", "--orx", "1")
+    assert d["tx_host_rate"] == d["profile_rate"]

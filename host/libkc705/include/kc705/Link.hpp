@@ -35,8 +35,13 @@ LinkInfo sfpLink(unsigned mbps, bool detected);
 double wireBytesPerSample(uint8_t wireFormat);
 double streamBytesPerSec(double sampleRate, size_t chans, uint8_t wireFormat);
 
-// Fit of a continuous stream. Returns "" when it fits, otherwise a message for the user.
-std::string checkStreamFits(const LinkInfo &l, bool tx, double sampleRate, size_t chans, uint8_t wireFormat);
+// Fit of a continuous stream at hostRate. Returns "" when it fits, otherwise a message for the user. With
+// profileRate > 0 the message names the highest FPGA-resampled rate (profileRate / 2^n, n <= 3) that fits in sc16.
+std::string checkStreamFits(const LinkInfo &l, bool tx, double hostRate, size_t chans, uint8_t wireFormat,
+                            double profileRate = 0);
+
+// Highest profileRate / 2^n (n = 0..maxLog2) that carries `chans` streams in wireFormat; 0 if none.
+double maxStreamRate(const LinkInfo &l, bool tx, double profileRate, size_t chans, uint8_t wireFormat, unsigned maxLog2 = 3);
 
 // Continuous streaming of nTx Tx channels and nOrx ORx paths at sampleRate in wireFormat fits both directions.
 bool streamsFit(const LinkInfo &l, double sampleRate, unsigned nTx, unsigned nOrx, uint8_t wireFormat);

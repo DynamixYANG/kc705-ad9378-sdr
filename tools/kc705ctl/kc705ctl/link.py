@@ -81,7 +81,13 @@ def detect(transport, override=None):
     return sfp_link(10000, "assumed")
 
 
-def stream_formats(link, sample_rate, n_tx, n_orx):
-    """Wire formats that carry n_tx Tx and n_orx ORx streams continuously (each direction separately)."""
+def max_host_rate(link, profile_rate, n_tx, n_orx, max_log2=3, fmt="sc16"):
+    """Highest host rate profile_rate / 2**n (n <= max_log2, FPGA interpolation / decimation) at which n_tx Tx and
+    n_orx ORx streams fit the link in fmt; 0 when none does (DDR3 burst only)."""
     cap = link["bytes_per_sec"]
-    return [f for f, b in BYTES_PER_SAMPLE.items() if sample_rate * b * max(n_tx, n_orx) <= cap]
+    n = max(n_tx, n_orx)
+    for k in range(max_log2 + 1):
+        r = profile_rate / (1 << k)
+        if r * BYTES_PER_SAMPLE[fmt] * n <= cap:
+            return r
+    return 0

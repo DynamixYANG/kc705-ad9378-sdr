@@ -82,6 +82,11 @@ void KC705Device::refreshProfile()
     active_ = dev_->rpc().profileInfo("");
     useCase_ = dev_->rpc().useCaseInfo("");
     rate_ = dev_->sampleRate();
+    txLog2_ = rxLog2_ = 0;
+    if (dev_->hasResampler()) {
+        txLog2_ = dev_->txRateLog2();
+        rxLog2_ = dev_->orxRateLog2();
+    }
 }
 
 void KC705Device::checkChannel(const int direction, const size_t channel) const
@@ -313,32 +318,58 @@ SoapySDR::RangeList KC705Device::getFrequencyRange(const int direction, const si
 
 // ------------------------------------------------------------------------------------------- rate / bandwidth
 
-void KC705Device::setSampleRate(const int, const size_t, const double rate)
+unsigned KC705Device::maxLog2() const { return dev_->hasResampler() ? 3u : 0u; }
+
+// Host rate = profile rate / 2^n: the converters and JESD link stay at the profile rate and the FPGA
+// interpolates (Tx) / decimates (ORx) by 1, 2, 4 or 8 with halfband filters. A rate that the active profile
+// reaches only changes the FPGA factor; another profile is loaded (JESD re-link) only when needed.
+void KC705Device::setSampleRate(const int direction, const size_t, const double rate)
 {
     std::lock_guard<std::recursive_mutex> g(mu_);
-    if (std::fabs(rate - rate_) < 1.0) return;
-    for (const auto &p : profiles_) {
-        if (std::fabs(p.sampleRate - rate) < 1.0) {
-            if (rxStream_ || txStream_) throw std::runtime_error("KC705: close streams before changing the sample rate");
-            SoapySDR::logf(SOAPY_SDR_INFO, "KC705: %.3f MSPS needs profile %s, re-linking JESD", rate / 1e6, p.name.c_str());
-            dev_->rpc().profileLoad(p.name);
-            refreshProfile();
-            return;
+    if (std::fabs(rate - hostRate(direction)) < 1.0) return;
+    auto match = [&](double fs) -> int {
+        for (unsigned n = 0; n <= maxLog2(); n++)
+            if (std::fabs(fs / double(1u << n) - rate) < 1.0) return int(n);
+        return -1;
+    };
+    if (rxStream_ || txStream_) throw std::runtime_error("KC705: close streams before changing the sample rate");
+    int n = match(rate_);
+    if (n < 0) {
+        const kc705::ProfileInfo *best = nullptr;
+        int bestN = 99;
+        for (const auto &p : profiles_) {
+            const int m = match(p.sampleRate);
+            if (m >= 0 && m < bestN) best = &p, bestN = m;
         }
+        if (!best) {
+            std::ostringstream os;
+            os << "KC705: " << rate / 1e6 << " MSPS is not a profile rate / 1, 2, 4 or 8 (";
+            for (auto r : listSampleRates(direction, 0)) os << r / 1e6 << " ";
+            os << "MSPS)";
+            throw std::runtime_error(os.str());
+        }
+        SoapySDR::logf(SOAPY_SDR_INFO, "KC705: %.3f MSPS needs profile %s, re-linking JESD", rate / 1e6, best->name.c_str());
+        const unsigned keepTx = txLog2_, keepRx = rxLog2_;
+        dev_->rpc().profileLoad(best->name);
+        refreshProfile();
+        txLog2_ = keepTx, rxLog2_ = keepRx;
+        n = bestN;
     }
-    std::ostringstream os;
-    os << "KC705: " << rate / 1e6 << " MSPS is not provided by any profile (";
-    for (auto r : listSampleRates(SOAPY_SDR_RX, 0)) os << r / 1e6 << " ";
-    os << "MSPS)";
-    throw std::runtime_error(os.str());
+    log2For(direction) = unsigned(n);
+    dev_->setRateLog2(txLog2_, rxLog2_);
+    if (n > 0)
+        SoapySDR::logf(SOAPY_SDR_INFO, "KC705: %s %.3f MSPS = %.3f MSPS / %u (FPGA %s)",
+                       direction == SOAPY_SDR_TX ? "Tx" : "ORx", rate / 1e6, rate_ / 1e6, 1u << n,
+                       direction == SOAPY_SDR_TX ? "interpolation" : "decimation");
 }
 
-double KC705Device::getSampleRate(const int, const size_t) const { return rate_; }
+double KC705Device::getSampleRate(const int direction, const size_t) const { return hostRate(direction); }
 
 std::vector<double> KC705Device::listSampleRates(const int, const size_t) const
 {
     std::set<double> s;
-    for (const auto &p : profiles_) s.insert(p.sampleRate);
+    for (const auto &p : profiles_)
+        for (unsigned n = 0; n <= maxLog2(); n++) s.insert(p.sampleRate / double(1u << n));
     return {s.begin(), s.end()};
 }
 
@@ -352,12 +383,14 @@ SoapySDR::RangeList KC705Device::getSampleRateRange(const int direction, const s
 void KC705Device::setBandwidth(const int direction, const size_t channel, const double bw)
 {
     if (std::fabs(bw - getBandwidth(direction, channel)) > 1.0)
-        SoapySDR::logf(SOAPY_SDR_DEBUG, "KC705: bandwidth is fixed by the profile, ignoring %.3f MHz", bw / 1e6);
+        SoapySDR::logf(SOAPY_SDR_DEBUG, "KC705: bandwidth is fixed by the profile and rate, ignoring %.3f MHz", bw / 1e6);
 }
 
+// Profile RF bandwidth, narrowed by the FPGA halfbands to 80 % of the host rate when they are in use.
 double KC705Device::getBandwidth(const int direction, const size_t) const
 {
-    return direction == SOAPY_SDR_TX ? active_.txBw : active_.orxBw;
+    const double bw = direction == SOAPY_SDR_TX ? active_.txBw : active_.orxBw;
+    return log2For(direction) ? std::min(bw, 0.8 * hostRate(direction)) : bw;
 }
 
 std::vector<double> KC705Device::listBandwidths(const int direction, const size_t channel) const
@@ -483,30 +516,28 @@ SoapySDR::ArgInfoList KC705Device::getSettingInfo() const
         a.options = opts;
         l.push_back(a);
     };
-    // Options the host link cannot stream continuously stay selectable (DDR3 bursts run at any rate) but are
-    // labelled "burst only" -- the closest Soapy has to a greyed-out entry.
+    // Every option stays selectable (DDR3 bursts run at any rate, and the FPGA can resample for the link);
+    // the label says the highest host rate that streams continuously in sc16 -- Soapy has no greyed-out state.
     std::vector<std::string> ucNames;
     for (auto &n : useCases_) {
         const auto u = dev_->rpc().useCaseInfo(n);
         double fs = 0;
         for (auto &p : profiles_)
             if (p.name == u.profile) fs = p.sampleRate;
-        const std::string f = streamFormats(fs, u);
-        ucNames.push_back(n + (f.empty() ? " (burst only on " + link_.desc + ")" : f == "sc12" ? " (sc12 only)" : ""));
+        ucNames.push_back(n + rateLabel(fs, u));
     }
     add("use_case", "Use case preset: channels, ORx LO source, calibrations (re-initialises the radio)",
         SoapySDR::ArgInfo::STRING, useCase_.name, useCases_);
     l.back().optionNames = ucNames;
     std::vector<std::string> names, labels;
     for (auto &p : profiles_) {
-        const std::string f = streamFormats(p.sampleRate, useCase_);
         names.push_back(p.name);
-        labels.push_back(p.name + (f.empty() ? " (burst only)" : f == "sc12" ? " (sc12 only)" : ""));
+        labels.push_back(p.name + rateLabel(p.sampleRate, useCase_));
     }
     add("profile", "Load a Talise profile (re-links JESD)", SoapySDR::ArgInfo::STRING, active_.name, names);
     l.back().optionNames = labels;
-    add("stream_formats", "Wire formats that stream continuously with this use case, profile and host link (read only)",
-        SoapySDR::ArgInfo::STRING, streamFormats(rate_, useCase_));
+    add("stream_rates", "Host rates (MSPS) that stream continuously in sc16 with this use case, profile and link (read only)",
+        SoapySDR::ArgInfo::STRING, streamRates());
     add("burst_channels", "Tx channels of the burst waveform, e.g. 0,1", SoapySDR::ArgInfo::STRING, "0,1");
     add("burst_load", "Upload a waveform file to DDR3 (.cs16 or .cf32, channel-interleaved)", SoapySDR::ArgInfo::STRING, "");
     add("burst_repeat", "Tx playbacks per trigger (0 = loop)", SoapySDR::ArgInfo::INT, "1");
@@ -523,14 +554,43 @@ SoapySDR::ArgInfoList KC705Device::getSettingInfo() const
     return l;
 }
 
-std::string KC705Device::streamFormats(double rate, const kc705::UseCaseInfo &u) const
+double KC705Device::maxHostRate(double fs, const kc705::UseCaseInfo &u) const
 {
+    if (fs <= 0) return 0;
     const unsigned nTx = popcount(u.txMask), nOrx = u.orxEnable ? unsigned(numOrx_) : 0u;
-    std::string out;
-    for (uint8_t f : {uint8_t(KC705_FORMAT_SC16), uint8_t(KC705_FORMAT_SC12)})
-        if (rate > 0 && kc705::streamsFit(link_, rate, nTx, nOrx, f))
-            out += out.empty() ? (f == KC705_FORMAT_SC12 ? "sc12" : "sc16") : ",sc12";
-    return out;
+    const double tx = nTx ? kc705::maxStreamRate(link_, true, fs, nTx, KC705_FORMAT_SC16, maxLog2()) : fs;
+    const double rx = nOrx ? kc705::maxStreamRate(link_, false, fs, nOrx, KC705_FORMAT_SC16, maxLog2()) : fs;
+    return std::min(tx, rx);
+}
+
+std::string KC705Device::rateLabel(double fs, const kc705::UseCaseInfo &u) const
+{
+    const double m = maxHostRate(fs, u);
+    if (fs <= 0 || std::fabs(m - fs) < 1.0) return "";
+    if (m <= 0) return " (burst only on " + link_.desc + ")";
+    char b[64];
+    std::snprintf(b, sizeof(b), " (stream <= %.2f MSPS)", m / 1e6);
+    return b;
+}
+
+std::string KC705Device::streamRates() const
+{
+    std::ostringstream os;
+    const unsigned nTx = popcount(useCase_.txMask), nOrx = useCase_.orxEnable ? unsigned(numOrx_) : 0u;
+    for (int dir : {SOAPY_SDR_TX, SOAPY_SDR_RX}) {
+        const unsigned n = dir == SOAPY_SDR_TX ? nTx : nOrx;
+        if (!n) continue;
+        os << (os.tellp() > 0 ? "; " : "") << (dir == SOAPY_SDR_TX ? "tx " : "orx ");
+        bool any = false;
+        for (unsigned k = 0; k <= maxLog2(); k++) {
+            const double r = rate_ / double(1u << k);
+            if (!kc705::checkStreamFits(link_, dir == SOAPY_SDR_TX, r, n, KC705_FORMAT_SC16).empty()) continue;
+            os << (any ? "," : "") << r / 1e6;
+            any = true;
+        }
+        if (!any) os << "none (burst only)";
+    }
+    return os.str();
 }
 
 std::vector<size_t> KC705Device::parseChannels(const std::string &s) const
@@ -620,10 +680,7 @@ std::string KC705Device::readSetting(const std::string &key) const
     auto &t = dev_->transport();
     if (key == "profile") return active_.name;
     if (key == "use_case") return useCase_.name;
-    if (key == "stream_formats") {
-        const std::string f = streamFormats(rate_, useCase_);
-        return f.empty() ? "none (burst only)" : f;
-    }
+    if (key == "stream_rates") return streamRates();
     if (key == "burst_status") {
         uint32_t s = t.read32(KC705_BURST_STATUS);
         std::string r;

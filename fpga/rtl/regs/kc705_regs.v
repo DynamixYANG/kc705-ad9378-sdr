@@ -9,7 +9,7 @@ module kc705_regs #(
   parameter [31:0] FPGA_VERSION = 32'h00_01_0000,
   parameter [31:0] GIT_HASH     = 32'h0000_0000,
   parameter [31:0] BUILD_TIME   = 32'h0000_0000,
-  parameter [31:0] CAPS         = 32'h0000_121F,   // 1 ORx (AD9378-2: one ORx path), 2 Tx, TDD|SC12|DDR3|SFP|PCIE
+  parameter [31:0] CAPS         = 32'h0000_125F,   // 1 ORx (AD9378-2: one ORx path), 2 Tx, RESAMP|TDD|SC12|DDR3|SFP|PCIE
   parameter [31:0] DDR_SIZE     = 32'h3C00_0000,   // 960 MB for Tx + ORx regions
   parameter [31:0] TX_FIFO_BYTES = 32'd131072
 ) (
@@ -87,6 +87,8 @@ module kc705_regs #(
   output reg  [63:0] orx_num_samps,
   input  wire [31:0] orx_fifo_level,
   output reg  [1:0]  orx_src,
+  output reg  [1:0]  tx_interp,       // TX.INTERP.LOG2
+  output reg  [1:0]  orx_decim,       // ORX.DECIM.LOG2
   // BURST
   output reg         burst_arm,       // pulses
   output reg         burst_abort,
@@ -166,7 +168,7 @@ module kc705_regs #(
       tx_enable <= 0; tx_chan_mask <= 2'b11; tx_sc12 <= 0;
       orx_enable <= 0; orx_timed <= 0; orx_chan_mask <= ORX_MASK_VALID; orx_sc12 <= 0;
       orx_pkt_bytes <= `KC705_ORX_PKT_BYTES_RST; orx_start_time <= 0; start_hi_w <= 0;
-      orx_num_samps <= 0; nsamp_hi_w <= 0; orx_src <= 0;
+      orx_num_samps <= 0; nsamp_hi_w <= 0; orx_src <= 0; tx_interp <= 0; orx_decim <= 0;
       base_underflows <= 0; base_late <= 0; base_overflows <= 0; base_burst_err <= 0;
       burst_mode <= 0; burst_tx_base <= 0; burst_tx_len <= 0; burst_tx_repeat <= 0;
       burst_orx_base <= 32'h1E00_0000; burst_orx_len <= 0; burst_trig_time <= 0; trig_hi_w <= 0;
@@ -208,6 +210,7 @@ module kc705_regs #(
           `KC705_TX_CTRL: begin tx_enable <= w_data[0]; tx_flush <= w_data[1]; end
           `KC705_TX_CHAN_MASK: tx_chan_mask <= w_data[1:0];
           `KC705_TX_FORMAT:    tx_sc12 <= w_data[0];
+          `KC705_TX_INTERP:    tx_interp <= CAPS[6] ? w_data[1:0] : 2'd0;
           `KC705_TX_UNDERFLOWS: base_underflows <= tx_underflows;
           `KC705_TX_LATE:       base_late <= tx_late;
           `KC705_TX_SEQ_ERRS:   cnt_seqerr <= 0;
@@ -224,6 +227,7 @@ module kc705_regs #(
           `KC705_ORX_NUM_SAMPS_LO:  orx_num_samps <= {nsamp_hi_w, w_data};
           `KC705_ORX_NUM_SAMPS_HI:  nsamp_hi_w <= w_data;
           `KC705_ORX_SRC:           orx_src <= w_data[1:0];
+          `KC705_ORX_DECIM:         orx_decim <= CAPS[6] ? w_data[1:0] : 2'd0;
           default: ;
         endcase
         4'h5: case (off)
@@ -371,6 +375,7 @@ module kc705_regs #(
         `KC705_TX_FIFO_LEVEL: rd_mux = tx_fifo_level;
         `KC705_TX_FIFO_SIZE:  rd_mux = TX_FIFO_BYTES;
         `KC705_TX_LAST_SEQ:   rd_mux = tx_last_seq;
+        `KC705_TX_INTERP:     rd_mux = {30'd0, tx_interp};
         default: ;
       endcase
       4'h4: case (roff)
@@ -387,6 +392,7 @@ module kc705_regs #(
         `KC705_ORX_NUM_SAMPS_HI:  rd_mux = nsamp_hi_w;
         `KC705_ORX_FIFO_LEVEL:    rd_mux = orx_fifo_level;
         `KC705_ORX_SRC:           rd_mux = {30'd0, orx_src};
+        `KC705_ORX_DECIM:         rd_mux = {30'd0, orx_decim};
         default: ;
       endcase
       4'h5: case (roff)

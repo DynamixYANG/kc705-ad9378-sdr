@@ -62,6 +62,7 @@ void RxStream::start(bool timed, uint64_t ticks, uint64_t numSamps)
     buf_.resize(link_->maxPacket());
     t_.write32(KC705_ORX_CHAN_MASK, mask_);
     t_.write32(KC705_ORX_FORMAT, wf_);
+    stride_ = uint64_t(1) << (t_.read32(KC705_ORX_DECIM) & 3);
     write64(t_, KC705_ORX_NUM_SAMPS_LO, numSamps);
     write64(t_, KC705_ORX_START_TIME_LO, ticks);
     t_.write32(KC705_ORX_CTRL, KC705_ORX_CTRL_ENABLE_MASK | (timed ? KC705_ORX_CTRL_TIMED_MASK : 0));
@@ -138,7 +139,7 @@ int RxStream::read(void *const *buffs, size_t n, int &flags, uint64_t &ticks, lo
     const std::vector<size_t> pos = wireOrder(chans_);
     for (size_t i = 0; i < nChans; i++) ordered[pos[i]] = buffs[i];
     unpack(buf_.data() + KC705_PKT_HDR_BYTES, wf_, nChans, pktPos_, take, hf_, ordered.data(), 0);
-    ticks = hdr_.timestamp + pktPos_;
+    ticks = hdr_.timestamp + pktPos_ * stride_;
     flags |= kFlagHasTime;
     pktPos_ += take;
     if (pktPos_ < pktTimes_) flags |= kFlagMoreFragments;
@@ -159,7 +160,7 @@ int RxStream::acquire(const void *&buff, int &flags, uint64_t &ticks, long timeo
         return kOverflow;
     }
     buff = buf_.data() + KC705_PKT_HDR_BYTES + wireBytes(wf_, 1, pktPos_);
-    ticks = hdr_.timestamp + pktPos_;
+    ticks = hdr_.timestamp + pktPos_ * stride_;
     flags = kFlagHasTime | ((hdr_.flags & KC705_PKT_FLAG_EOB) ? kFlagEndBurst : 0);
     int avail = int(pktTimes_ - pktPos_);
     stats_.samples += size_t(avail);
@@ -197,6 +198,7 @@ void TxStream::start()
     pkt_.assign(KC705_PKT_HDR_BYTES + wireBytes(wf_, chans_.size(), maxTimes_), 0);
     t_.write32(KC705_TX_CHAN_MASK, mask_);
     t_.write32(KC705_TX_FORMAT, wf_);
+    stride_ = uint64_t(1) << (t_.read32(KC705_TX_INTERP) & 3);
     t_.write32(KC705_TX_CTRL, KC705_TX_CTRL_ENABLE_MASK);
     // read-to-clear counters, remember the EOB ack baseline
     t_.write32(KC705_TX_UNDERFLOWS, 0);
@@ -274,7 +276,7 @@ int TxStream::write(const void *const *buffs, size_t n, int flags, uint64_t tick
     const bool eob = (flags & kFlagEndBurst) != 0;
 
     // A timed write starts a new packet unless it continues the staged one exactly.
-    if (hasTime && staged_ && !(stagedHasTime_ && stagedTicks_ + staged_ == ticks)) {
+    if (hasTime && staged_ && !(stagedHasTime_ && stagedTicks_ + staged_ * stride_ == ticks)) {
         if (!sendStaged(timeoutUs, false)) return kTimeout;
     }
     static thread_local std::vector<const void *> ordered;
@@ -286,7 +288,7 @@ int TxStream::write(const void *const *buffs, size_t n, int flags, uint64_t tick
     while (done < n) {
         if (staged_ == 0) {
             stagedHasTime_ = hasTime && !raw_;
-            stagedTicks_ = ticks + done;
+            stagedTicks_ = ticks + done * stride_;
         }
         const size_t take = std::min(n - done, maxTimes_ - staged_);
         pack(ordered.data(), done, hf_, take, wf_, nChans, pkt_.data() + KC705_PKT_HDR_BYTES, staged_);

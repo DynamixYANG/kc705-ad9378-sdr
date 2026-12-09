@@ -61,6 +61,7 @@ blocks:
           - {name: SC12,     bits: "3",  desc: "sc12 wire format supported"}
           - {name: TDD,      bits: "4",  desc: "TDD controller present"}
           - {name: FFT,      bits: "5",  desc: "FPGA spectrum (FFT) mode present"}
+          - {name: RESAMP,   bits: "6",  desc: "Halfband rate conversion present (TX.INTERP, ORX.DECIM: x/÷ 2, 4, 8)"}
           - {name: NUM_TX,   bits: "11:8",  desc: "Number of Tx channels"}
           - {name: NUM_ORX,  bits: "15:12", desc: "Number of ORx streams (1: the AD9378-2 runs one ORx path, input chosen with RPC ORX_SELECT)"}
       - {name: DNA_LO,        offset: 0x20, access: ro, desc: "Device DNA bits 31:0 (used as serial)"}
@@ -167,6 +168,13 @@ blocks:
       - {name: FIFO_LEVEL,    offset: 0x24, access: ro, desc: "Bytes currently in the Tx FIFO"}
       - {name: FIFO_SIZE,     offset: 0x28, access: ro, desc: "Tx FIFO capacity in bytes (credit window for UDP)"}
       - {name: LAST_SEQ,      offset: 0x2C, access: ro, desc: "Seq of last Tx packet accepted"}
+      - name: INTERP
+        offset: 0x30
+        access: rw
+        reset: 0
+        desc: "Halfband interpolation between the host stream and the DAC: host rate = SYS.SAMPLE_RATE / 2^LOG2. Change only while the engine and burst playback are stopped. Timestamps stay in device ticks; host sample k of a burst is at ts + k * 2^LOG2."
+        fields:
+          - {name: LOG2, bits: "1:0", desc: "0 off, 1 x2, 2 x4, 3 x8 (39-tap halfbands, image rejection > 70 dB)"}
 
   - name: ORX
     base: 0x00004000
@@ -204,6 +212,13 @@ blocks:
         desc: Data source select (debug)
         fields:
           - {name: SEL, bits: "1:0", desc: "0 JESD ORx, 1 internal ramp, 2 Tx loopback (digital), 3 DDR3 readback"}
+      - name: DECIM
+        offset: 0x34
+        access: rw
+        reset: 0
+        desc: "Halfband decimation between the ADC and the host stream / DDR3 capture: host rate = SYS.SAMPLE_RATE / 2^LOG2. Needs one ORx slot (CHAN_MASK = 1). Timestamps stay in device ticks, corrected for filter delay; samples are 2^LOG2 ticks apart."
+        fields:
+          - {name: LOG2, bits: "1:0", desc: "0 off, 1 /2, 2 /4, 3 /8 (39-tap halfbands, alias rejection > 69 dB)"}
 
   - name: BURST
     base: 0x00005000

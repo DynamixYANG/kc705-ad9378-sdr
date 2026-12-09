@@ -63,7 +63,9 @@ public:
 private:
     struct Seg {
         uint64_t start = 0;
-        size_t len = 0;
+        size_t len = 0;    // samples
+        uint64_t stride = 1; // ticks per sample (TX.INTERP; the model holds each sample, no filter)
+        uint64_t end() const { return start + len * stride; }
         uint8_t mask = 0;
         std::vector<int16_t> iq[2]; // per channel, interleaved I/Q
         bool eob = false;
@@ -79,7 +81,10 @@ private:
     void burstArm();
     bool txSample(unsigned ch, uint64_t t, int16_t &i, int16_t &q);
     unsigned numOrxStreams() const;
-    void genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<int16_t> *out); // out[ch] interleaved
+    // out[ch] interleaved; samples at t0 + k * stride (ORX.DECIM: the model takes every stride-th tick, no filter)
+    void genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<int16_t> *out, uint64_t stride = 1);
+    uint64_t orxStride() { return uint64_t(1) << (readRaw(KC705_ORX_DECIM) & 3); }
+    uint64_t txStride() { return uint64_t(1) << (readRaw(KC705_TX_INTERP) & 3); }
     Seg decodeSeg(const uint8_t *payload, size_t bytes, uint8_t mask, uint8_t fmt);
 
     static uint32_t fwRd(void *ctx, uint32_t addr);
@@ -119,6 +124,7 @@ private:
     std::vector<uint8_t> ddrTx_, ddrOrx_;
     uint8_t capMask_ = 0, capFmt_ = 0;
     uint64_t capTrig_ = 0;
+    uint64_t capStride_ = 1;
     size_t rbPos_ = 0;
 };
 

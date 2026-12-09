@@ -31,6 +31,7 @@ module orx_packetizer #(
   input  wire [1:0]   chan_mask,
   input  wire         fmt_sc12,
   input  wire [31:0]  pkt_bytes,
+  input  wire [1:0]   tpw_log2,      // samples are 2^tpw_log2 ticks apart (ORX.DECIM)
   input  wire [63:0]  time_now,      // time of the word arriving on the next cycle, minus 2 (start gate)
   input  wire [63:0]  s_time,        // timestamp of the first sample in s_data
   // samples
@@ -54,7 +55,7 @@ module orx_packetizer #(
   reg  [2:0]  state;
   reg         c_sc12;
   reg  [1:0]  c_mask;
-  reg  [3:0]  c_tpw;          // time increment per input word
+  reg  [5:0]  c_tpw;          // time increment per input word
   reg  [31:0] c_win;          // input words per packet (multiple of 4 for sc12)
   reg  [63:0] c_total;        // input words for a finite capture, 0 = continuous
 
@@ -145,7 +146,7 @@ module orx_packetizer #(
         S_CFG: begin
           c_sc12  <= fmt_sc12;
           c_mask  <= (chan_mask == 2'b00) ? 2'b01 : chan_mask;
-          c_tpw   <= two_ch ? 4'd2 : 4'd4;
+          c_tpw   <= (two_ch ? 6'd2 : 6'd4) << tpw_log2;
           c_win   <= win_cfg;
           c_total <= (num_samps == 0) ? 64'd0 : tot_cfg;
           w_in_pkt <= 32'd0;
@@ -186,7 +187,7 @@ module orx_packetizer #(
                 discont_pending <= 1'b1;
               end
             end
-            ts_next  <= (ts_valid ? ts_next : s_time) + {60'd0, c_tpw};
+            ts_next  <= (ts_valid ? ts_next : s_time) + {58'd0, c_tpw};
             ts_valid <= 1'b1;
             words_total <= words_total + 64'd1;
             w_in_pkt <= w_next;

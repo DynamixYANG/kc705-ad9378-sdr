@@ -31,7 +31,7 @@ To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
 | `link` | `pcie:2:4`, `sfp:10000` | Override host link detection (see "Host link limits") |
 | `use_case` | see below | Use case preset, applied at open (re-initialises the radio) |
 | `orx_input` | `ORX1`, `ORX2` | ORx input of the single ORx path, applied at open |
-| `format` | `sc16`, `sc12` | Wire format (sc12 for 2 x 491.52 MSPS Tx over PCIe) |
+| `format` | `sc16` (default), `sc12` | Wire format. sc12 is only an explicit choice; a link that is too slow is handled by FPGA rate conversion instead |
 | `clock_source` | `internal`, `external` | 10 MHz reference |
 | `time_source` | `internal`, `pps` | PPS for timestamps |
 | `force` | `1` | Open even if the other transport is streaming |
@@ -77,21 +77,48 @@ At open the driver works out how much sample data the host link carries per dire
   less Ethernet / IP / UDP / packet headers: about 1.24 GB/s at 10G.
 * If it cannot be read it assumes the maximum (Gen2 x8 or 10G) and says "(assumed)"; `link=` overrides it.
 
-A continuous stream needs sample rate x channels x 4 bytes (sc16) or 3 bytes (sc12). `setupStream` refuses a
-stream that does not fit, and says what would. Profiles and use cases that cannot stream with the active use
-case are labelled "(burst only)" or "(sc12 only)" in the setting options (Soapy has no greyed-out state), and
-`readSetting("stream_formats")` gives the formats that fit now. The sensor `link_capacity` reports MB/s.
-DDR3 burst playback and capture are not limited: the link is only used to load and read back the buffers.
-`kc705ctl link` prints the whole use case x profile table; `kc705ctl --link pcie:2:4 ...` overrides detection.
+A continuous stream needs host rate x channels x 4 bytes (sc16) or 3 bytes (sc12). When the profile rate is
+too fast for the link, the converters and JESD stay at the profile rate and the **FPGA changes the host rate**:
+Tx interpolation and ORx decimation by 2, 4 or 8 (cascaded halfbands, see below). The wire format stays sc16;
+sc12 is only used when the application asks for it (`wire_format=sc12` stream arg).
+
+* `listSampleRates` gives every profile rate / 1, 2, 4, 8. `setSampleRate(dir, r)` sets the factor for that
+  direction only; it loads another profile (JESD re-link) only when the active one cannot reach `r`.
+  `getBandwidth` is the profile bandwidth, limited to 0.8 x host rate when the FPGA resamples.
+* `setupStream` refuses a stream that does not fit and names the rate that would, e.g. "Set the sample rate to
+  122.88 MSPS (FPGA interpolation by 2)".
+* Use case and profile options are labelled "(stream <= X MSPS)" when only a resampled rate streams, or
+  "(burst only on ...)" when none does (Soapy has no greyed-out state). `readSetting("stream_rates")` lists the
+  host rates that stream now per direction. The sensor `link_capacity` reports MB/s.
+* DDR3 burst playback and capture always run at the profile rate; the link is only used to load and read back
+  the buffers.
+* `kc705ctl link` prints the use case x profile table, `kc705ctl rate --tx N --orx N` sets the factors,
+  `kc705ctl --link pcie:2:4 ...` overrides detection.
+
+Highest continuous sc16 host rate in MSPS (/N = FPGA factor; 1T1R also covers 1R and 1T):
 
 | Link | 2T1R 245.76 | 1T1R 245.76 | 2T1R 491.52 | 1T1R 491.52 |
 |---|---|---|---|---|
-| PCIe Gen2 x8 | sc16, sc12 | sc16, sc12 | sc12 | sc16, sc12 |
-| PCIe Gen2 x4 | sc12 | sc16, sc12 | burst only | sc12 |
-| 10GbE | burst only | sc16, sc12 | burst only | burst only |
+| PCIe Gen2 x8 (3.2 GB/s) | 245.76 | 245.76 | 245.76 (/2) | 491.52 |
+| PCIe Gen2 x4 (1.6 GB/s) | 122.88 (/2) | 245.76 | 122.88 (/4) | 245.76 (/2) |
+| 10GbE (1.24 GB/s) | 122.88 (/2) | 245.76 | 122.88 (/4) | 245.76 (/2) |
+| 1GbE NIC (0.12 GB/s) | burst only | 30.72 (/8) | burst only | burst only |
+
+### FPGA rate conversion
+
+`SYS.CAPS.RESAMP` says the image has it. `TX.INTERP.LOG2` and `ORX.DECIM.LOG2` (0 to 3) set the factors; write
+them with the streams stopped (Soapy refuses a rate change while a stream is open).
+
+* Each stage is a 39-tap halfband (10 distinct coefficients, 18-bit). Passband 0 to 0.4 x output rate:
+  ripple 0.006 dB; stopband from 0.6 x output rate: -68 dB. Simulated: decimator gain error under 0.005 dB
+  and alias rejection about 70 dB; interpolator images -70 to -110 dBc.
+* Decimation carries one ORx stream (the AD9378-2 has one ORx path at a time anyway).
+* Timestamps stay in profile-rate ticks: consecutive host samples are N ticks apart, and the FPGA corrects
+  the ORx stamps and the Tx start time for the filter delay, so a Tx burst at time T and the ORx sample
+  stamped T still line up (checked in the `test_resample_loopback` simulation).
 
 Tx and ORx share the RF PLL, so tuning one direction tunes both (except in `fdd_2t1r_split`, where RX
-tunes the AUX LO). Sample rate selects a profile (and re-links JESD). TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
+tunes the AUX LO). Sample rate sets the FPGA factor, or selects a profile (and re-links JESD) when needed. TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
 
 ## Try it without hardware
 

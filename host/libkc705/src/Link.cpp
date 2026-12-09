@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -132,17 +133,37 @@ double streamBytesPerSec(double sampleRate, size_t chans, uint8_t wireFormat)
     return sampleRate * double(chans) * wireBytesPerSample(wireFormat);
 }
 
-std::string checkStreamFits(const LinkInfo &l, bool tx, double sampleRate, size_t chans, uint8_t wireFormat)
+double maxStreamRate(const LinkInfo &l, bool tx, double profileRate, size_t chans, uint8_t wireFormat, unsigned maxLog2)
 {
-    const double need = streamBytesPerSec(sampleRate, chans, wireFormat);
+    for (unsigned n = 0; n <= maxLog2; n++) {
+        const double r = profileRate / double(1u << n);
+        if (streamBytesPerSec(r, chans, wireFormat) <= (tx ? l.h2cBytesPerSec : l.c2hBytesPerSec)) return r;
+    }
+    return 0;
+}
+
+std::string checkStreamFits(const LinkInfo &l, bool tx, double hostRate, size_t chans, uint8_t wireFormat,
+                            double profileRate)
+{
+    const double need = streamBytesPerSec(hostRate, chans, wireFormat);
     const double have = tx ? l.h2cBytesPerSec : l.c2hBytesPerSec;
     if (need <= have) return "";
-    char b[320];
+    std::string hint;
+    const double fit = profileRate > 0 ? maxStreamRate(l, tx, profileRate, chans, KC705_FORMAT_SC16) : 0;
+    if (fit > 0) {
+        char h[160];
+        std::snprintf(h, sizeof(h), "Set the sample rate to %.2f MSPS (FPGA %s by %u)", fit / 1e6,
+                      tx ? "interpolation" : "decimation", unsigned(std::lround(profileRate / fit)));
+        hint = h;
+    } else {
+        hint = "Lower the sample rate";
+    }
+    char b[400];
     std::snprintf(b, sizeof(b),
                   "%s stream of %zu x %.2f MSPS %s needs %.2f GB/s but %s carries %.2f GB/s per direction. "
-                  "Use fewer channels%s, a lower-rate profile, or DDR3 burst mode (not limited by the link).",
-                  tx ? "Tx" : "ORx", chans, sampleRate / 1e6, wireFormat == KC705_FORMAT_SC12 ? "sc12" : "sc16",
-                  need / 1e9, l.desc.c_str(), have / 1e9, wireFormat == KC705_FORMAT_SC12 ? "" : ", format=sc12");
+                  "%s, use fewer channels, or DDR3 burst mode (not limited by the link).",
+                  tx ? "Tx" : "ORx", chans, hostRate / 1e6, wireFormat == KC705_FORMAT_SC12 ? "sc12" : "sc16",
+                  need / 1e9, l.desc.c_str(), have / 1e9, hint.c_str());
     return b;
 }
 
