@@ -7,6 +7,9 @@
 
 PROJECT_NAME := ad9378_kc705
 
+# parallel out-of-context IP synthesis (override: make ADI_MAX_OOC_JOBS=4)
+export ADI_MAX_OOC_JOBS ?= 8
+
 ADI_HDL := ../../ext/adi-hdl
 
 M_DEPS += ad9378_bd.tcl
