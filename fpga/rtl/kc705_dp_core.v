@@ -131,6 +131,10 @@ module kc705_dp_core #(
   wire        r_tx_enable, r_tx_flush, r_tx_sc12;
   wire [1:0]  r_tx_mask;
   wire        r_orx_enable, r_orx_flush, r_orx_timed, r_orx_sc12;
+  // dev_clk reset: registered and replicated (max_fanout) so no single net drives every dev_clk reset
+  (* max_fanout = 128 *) reg dev_rst_q = 1'b1;
+  always @(posedge dev_clk) dev_rst_q <= dev_rst;
+
   wire [1:0]  r_orx_mask, r_orx_src, r_tx_interp, r_orx_decim;
   wire [31:0] r_orx_pkt_bytes;
   wire [63:0] r_orx_start, r_orx_nsamp;
@@ -252,7 +256,7 @@ module kc705_dp_core #(
   // TX.CTRL.FLUSH: drop the Tx engine's enable for a few clocks (empties FIFOs and timed state)
   reg [3:0] tx_flush_cnt;
   always @(posedge dev_clk) begin
-    if (dev_rst) tx_flush_cnt <= 0;
+    if (dev_rst_q) tx_flush_cnt <= 0;
     else if (c_tx_flush) tx_flush_cnt <= 4'd15;
     else if (tx_flush_cnt != 0) tx_flush_cnt <= tx_flush_cnt - 1;
   end
@@ -266,14 +270,16 @@ module kc705_dp_core #(
   wire [31:0] pps_count;
   wire [63:0] pps_last;
   timekeeper #(.SPC(2)) u_time (
-    .clk(dev_clk), .rst(dev_rst), .set_val(d_time_set), .set_now(c_set_now), .set_next_pps(c_set_pps),
+    .clk(dev_clk), .rst(dev_rst_q), .set_val(d_time_set), .set_now(c_set_now), .set_next_pps(c_set_pps),
     .pps_src(d_pps_src), .sample_rate(d_sample_rate), .pps_ext(pps_ext),
     .time_now(time_now), .pps(pps), .pps_count(pps_count), .pps_last(pps_last), .set_armed());
   assign time_now_dev = time_now;
   // DAC time of a word taken this cycle: iq_unpack register (2 ticks), or the interpolator latency
   // (tx_interp.v; measured in test_resample.py)
-  wire [63:0] time_out = time_now + ((d_tx_interp == 2'd1) ? 64'd35 : (d_tx_interp == 2'd2) ? 64'd87 :
-                                     (d_tx_interp == 2'd3) ? 64'd183 : 64'd2);
+  reg  [63:0] time_out = 64'd0;   // time_now advances by 2 per clock, so this register equals time_now + lat
+  wire [63:0] tx_lat = (d_tx_interp == 2'd1) ? 64'd45 : (d_tx_interp == 2'd2) ? 64'd109 :
+                       (d_tx_interp == 2'd3) ? 64'd213 : 64'd2;
+  always @(posedge dev_clk) time_out <= time_now + tx_lat + 64'd2;
 
   // ================================================================ Tx path (pkt -> dev)
   wire [127:0] eng_rx_tdata;   // transport -> Tx engine
@@ -287,7 +293,7 @@ module kc705_dp_core #(
     .s_axis_tdata(eng_rx_tdata), .s_axis_tvalid(eng_rx_tvalid), .s_axis_tready(eng_rx_tready),
     .s_axis_tlast(eng_rx_tlast), .last_seq(p_tx_last_seq), .seqerr_pulse(tx_seqerr_p), .badpkt_pulse(tx_bad_p),
     .fifo_level_bytes(p_tx_level), .fifo_size_bytes(p_tx_size),
-    .clk(dev_clk), .rst(dev_rst), .enable(tx_en), .fmt_sc12(d_tx_sc12), .load_mode(b_load_mode),
+    .clk(dev_clk), .rst(dev_rst_q), .enable(tx_en), .fmt_sc12(d_tx_sc12), .load_mode(b_load_mode),
     .time_now(time_out), .m_axis_tdata(tx_m_tdata), .m_axis_tvalid(tx_m_tvalid), .m_axis_tready(tx_m_tready),
     .m_load_tdata(tx_ld_tdata), .m_load_tvalid(tx_ld_tvalid), .m_load_tready(tx_ld_tready),
     .m_load_tlast(tx_ld_tlast), .in_burst(tx_in_burst), .underflow_pulse(tx_uf_p), .late_pulse(tx_late_p),
@@ -302,6 +308,9 @@ module kc705_dp_core #(
   wire [63:0]  b_cap_time;
   wire [127:0] pk_data;
   wire         pk_valid;
+  reg  [127:0] pk_data_r;            // registered ORx source (see the ORx section)
+  reg          pk_valid_r = 1'b0;
+  reg  [63:0]  pk_t_r, pk_tn_r;
   wire [63:0]  pk_t;
 
   // LOAD_DONE acts only once the Tx engine's load stream has gone quiet: the host sends it after
@@ -311,7 +320,7 @@ module kc705_dp_core #(
   reg        c_load_done;
   always @(posedge dev_clk) begin
     c_load_done <= 1'b0;
-    if (dev_rst || c_abort) begin
+    if (dev_rst_q || c_abort) begin
       ld_pend <= 1'b0; ld_quiet <= 0;
     end else begin
       if (c_load_done_req) ld_pend <= 1'b1;
@@ -321,14 +330,14 @@ module kc705_dp_core #(
   end
 
   burst_engine #(.AW(DDR_AW), .FIFO_BYTES(BURST_FIFO_BYTES)) u_burst (
-    .clk(dev_clk), .rst(dev_rst), .time_now(time_out),
+    .clk(dev_clk), .rst(dev_rst_q), .time_now(time_out),
     .arm(c_arm), .abort(c_abort), .load(c_load), .load_done(c_load_done), .readback(c_readback),
     .mode(d_b_mode), .tx_base(d_b_tx_base + DDR_BASE), .tx_len(d_b_tx_len), .tx_repeat(d_b_tx_rep),
     .orx_base(d_b_orx_base + DDR_BASE), .orx_len(d_b_orx_len), .trig_time(d_b_trig),
     .status(b_status), .err_pulse(b_err_p), .loaded_bytes(b_loaded), .load_mode(b_load_mode),
     .s_load_tdata(tx_ld_tdata), .s_load_tvalid(tx_ld_tvalid), .s_load_tready(tx_ld_tready),
     .play_active(b_play_active), .m_play_tdata(b_play_tdata), .m_play_tready(b_play_tready),
-    .s_cap_data(pk_data), .s_cap_valid(pk_valid), .s_cap_time(pk_t), .cap_time(b_cap_time),
+    .s_cap_data(pk_data_r), .s_cap_valid(pk_valid_r), .s_cap_time(pk_t_r), .cap_time(b_cap_time),
     .m_rb_tdata(b_rb_tdata), .m_rb_tvalid(b_rb_tvalid), .m_rb_room(b_rb_room), .rb_active(b_rb_active),
     .ui_clk(ui_clk), .ui_rst(ui_rst), .calib_done(calib_done),
     .m_axi_awid(m_axi_awid), .m_axi_awaddr(m_axi_awaddr), .m_axi_awlen(m_axi_awlen), .m_axi_awsize(m_axi_awsize),
@@ -348,10 +357,10 @@ module kc705_dp_core #(
   wire [127:0] dac_src = b_play_active ? b_play_tdata : (tx_m_tvalid ? tx_m_tdata : 128'd0);
   assign b_play_tready = b_play_active && up_ready;
   assign tx_m_tready   = !b_play_active && up_ready;
-  iq_unpack u_unpack (.clk(dev_clk), .rst(dev_rst), .chan_mask(d_tx_mask), .time_now(time_now),
+  iq_unpack u_unpack (.clk(dev_clk), .rst(dev_rst_q), .chan_mask(d_tx_mask), .time_now(time_now),
                       .data(dac_src), .ready(up_ready_1), .bus(dac_bus_1));
   // TX.INTERP: host-rate words through x2/x4/x8 halfbands (DDR3 playback too)
-  tx_interp u_interp (.clk(dev_clk), .rst(dev_rst), .log2d(d_tx_interp), .chan_mask(d_tx_mask),
+  tx_interp u_interp (.clk(dev_clk), .rst(dev_rst_q), .log2d(d_tx_interp), .chan_mask(d_tx_mask),
                       .time_now(time_now), .word(dac_src), .ready(up_ready_i), .bus(dac_bus_i));
   assign up_ready = (d_tx_interp != 2'd0) ? up_ready_i : up_ready_1;
   assign dac_bus  = (d_tx_interp != 2'd0) ? dac_bus_i : dac_bus_1;
@@ -380,10 +389,10 @@ module kc705_dp_core #(
   wire [127:0] pk_data_1, pk_data_d;
   wire         pk_valid_1, pk_valid_d;
   wire [63:0]  pk_t_1, pk_t_d;
-  iq_pack u_pack (.clk(dev_clk), .rst(dev_rst), .chan_mask(d_orx_mask), .bus(orx_bus), .bus_t(orx_bus_t),
+  iq_pack u_pack (.clk(dev_clk), .rst(dev_rst_q), .chan_mask(d_orx_mask), .bus(orx_bus), .bus_t(orx_bus_t),
                   .data(pk_data_1), .valid(pk_valid_1), .data_t(pk_t_1));
   // ORX.DECIM: /2 /4 /8 halfbands on slot 0, for the stream and DDR3 capture alike
-  orx_decim u_decim (.clk(dev_clk), .rst(dev_rst), .log2d(d_orx_decim), .bus(orx_bus), .bus_t(orx_bus_t),
+  orx_decim u_decim (.clk(dev_clk), .rst(dev_rst_q), .log2d(d_orx_decim), .bus(orx_bus), .bus_t(orx_bus_t),
                      .data(pk_data_d), .valid(pk_valid_d), .data_t(pk_t_d));
   wire         decim_on = (d_orx_decim != 2'd0);
   assign pk_data  = decim_on ? pk_data_d  : pk_data_1;
@@ -391,6 +400,14 @@ module kc705_dp_core #(
   assign pk_t     = decim_on ? pk_t_d     : pk_t_1;
   wire [1:0] orx_mask_eff = decim_on ? 2'b01 : d_orx_mask;
   wire one_ch = (orx_mask_eff != 2'b11);
+  // one register stage between the ORx sources and the packetizer / DDR3 capture (timing); the
+  // timestamps travel with the data, so nothing downstream sees the extra clock
+  always @(posedge dev_clk) begin
+    pk_data_r  <= pk_data;
+    pk_valid_r <= pk_valid && !dev_rst_q;
+    pk_t_r     <= pk_t;
+    pk_tn_r    <= pk_t + ((one_ch && !decim_on) ? 64'd2 : 64'd0);
+  end
 
   // ================================================================ ORx packetizer (dev -> pkt)
   // DDR3 readback (BURST.CTRL.READBACK, or ORX.SRC = 3 for the same data) borrows the packetizer:
@@ -400,7 +417,7 @@ module kc705_dp_core #(
   wire [31:0] rb_words = d_b_orx_len >> 4;
   wire [63:0] rb_samps = one_ch ? {30'd0, rb_words, 2'b00} : {31'd0, rb_words, 1'b0};   // host samples
   always @(posedge dev_clk) begin
-    if (dev_rst || c_abort) rb_en <= 1'b0;
+    if (dev_rst_q || c_abort) rb_en <= 1'b0;
     else if (c_readback && !orx_en_reg) rb_en <= 1'b1;
     else if (rb_en && pz_done && !b_rb_active) rb_en <= 1'b0;
   end
@@ -410,20 +427,20 @@ module kc705_dp_core #(
   wire         pz_m_tvalid, pz_m_tready, pz_m_tlast;
   wire [31:0]  pz_level;
   orx_packetizer #(.FIFO_WORDS(ORX_FIFO_WORDS)) u_pz (
-    .clk(dev_clk), .rst(dev_rst), .pkt_clk(pkt_clk), .pkt_rst(pkt_rst),
+    .clk(dev_clk), .rst(dev_rst_q), .pkt_clk(pkt_clk), .pkt_rst(pkt_rst),
     .enable(rb_en || orx_en_reg), .flush(c_orx_flush), .timed(rb_en ? 1'b0 : d_orx_timed),
     .start_time(d_orx_start), .num_samps(rb_en ? rb_samps : d_orx_nsamp), .chan_mask(orx_mask_eff),
     .fmt_sc12(d_orx_sc12), .pkt_bytes(d_orx_pkt_bytes), .tpw_log2(d_orx_decim),
-    .time_now(rb_en ? b_cap_time : (pk_t + ((one_ch && !decim_on) ? 64'd2 : 64'd0))),
-    .s_time(rb_en ? b_cap_time : pk_t),
-    .s_data(rb_en ? b_rb_tdata : pk_data), .s_valid(rb_en ? b_rb_tvalid : pk_valid),
+    .time_now(rb_en ? b_cap_time : pk_tn_r),
+    .s_time(rb_en ? b_cap_time : pk_t_r),
+    .s_data(rb_en ? b_rb_tdata : pk_data_r), .s_valid(rb_en ? b_rb_tvalid : pk_valid_r),
     .m_axis_tdata(pz_m_tdata), .m_axis_tvalid(pz_m_tvalid), .m_axis_tready(pz_m_tready),
     .m_axis_tlast(pz_m_tlast), .running(pz_running), .done(pz_done), .ovf_pulse(pz_ovf_p),
     .fifo_level_bytes(pz_level), .has_room(pz_room));
 
   // ================================================================ TDD (dev_clk)
   tdd_ctrl #(.SPC(2)) u_tdd (
-    .clk(dev_clk), .rst(dev_rst), .enable(d_tdd_ctrl[0]), .sync_pps(d_tdd_ctrl[1]), .pps(pps),
+    .clk(dev_clk), .rst(dev_rst_q), .enable(d_tdd_ctrl[0]), .sync_pps(d_tdd_ctrl[1]), .pps(pps),
     .frame_len(d_tdd_frame), .tx_on(d_tdd_tx_on), .tx_off(d_tdd_tx_off), .orx_on(d_tdd_orx_on),
     .orx_off(d_tdd_orx_off), .pa_on(d_tdd_pa_on), .pa_off(d_tdd_pa_off), .lna_on(d_tdd_lna_on),
     .lna_off(d_tdd_lna_off), .gpio_out(d_tdd_gpio), .gpio_pol(d_tdd_pol), .tx_win(), .orx_win(),
@@ -435,14 +452,14 @@ module kc705_dp_core #(
   cdc_snapshot #(.W(32)) u_s_ppsc (.src_clk(dev_clk), .d(pps_count), .dst_clk(pkt_clk), .q(p_pps_count));
   cdc_snapshot #(.W(32)) u_s_olvl (.src_clk(dev_clk), .d(pz_level),  .dst_clk(pkt_clk), .q(p_orx_level));
   cdc_snapshot #(.W(32)) u_s_bld  (.src_clk(dev_clk), .d(b_loaded),  .dst_clk(pkt_clk), .q(p_b_loaded));
-  cdc_count #(.W(32)) u_n_uf  (.src_clk(dev_clk), .src_rst(dev_rst), .src_pulse(tx_uf_p),   .dst_clk(pkt_clk), .dst_count(p_tx_underflows));
-  cdc_count #(.W(32)) u_n_lt  (.src_clk(dev_clk), .src_rst(dev_rst), .src_pulse(tx_late_p), .dst_clk(pkt_clk), .dst_count(p_tx_late));
-  cdc_count #(.W(32)) u_n_eob (.src_clk(dev_clk), .src_rst(dev_rst), .src_pulse(tx_eob_p),  .dst_clk(pkt_clk), .dst_count(p_tx_eob));
-  cdc_count #(.W(32)) u_n_ovf (.src_clk(dev_clk), .src_rst(dev_rst), .src_pulse(pz_ovf_p),  .dst_clk(pkt_clk), .dst_count(p_orx_ovf));
-  cdc_count #(.W(32)) u_n_be  (.src_clk(dev_clk), .src_rst(dev_rst), .src_pulse(b_err_p),   .dst_clk(pkt_clk), .dst_count(p_b_errors));
+  cdc_count #(.W(32)) u_n_uf  (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(tx_uf_p),   .dst_clk(pkt_clk), .dst_count(p_tx_underflows));
+  cdc_count #(.W(32)) u_n_lt  (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(tx_late_p), .dst_clk(pkt_clk), .dst_count(p_tx_late));
+  cdc_count #(.W(32)) u_n_eob (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(tx_eob_p),  .dst_clk(pkt_clk), .dst_count(p_tx_eob));
+  cdc_count #(.W(32)) u_n_ovf (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(pz_ovf_p),  .dst_clk(pkt_clk), .dst_count(p_orx_ovf));
+  cdc_count #(.W(32)) u_n_be  (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(b_err_p),   .dst_clk(pkt_clk), .dst_count(p_b_errors));
   // Tx packets consumed (credit pacing): count in dev, react to count changes in pkt
   wire [31:0] p_cons_cnt;
-  cdc_count #(.W(32)) u_n_cons (.src_clk(dev_clk), .src_rst(dev_rst), .src_pulse(tx_cons_p), .dst_clk(pkt_clk), .dst_count(p_cons_cnt));
+  cdc_count #(.W(32)) u_n_cons (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(tx_cons_p), .dst_clk(pkt_clk), .dst_count(p_cons_cnt));
   wire [8:0] p_b_status_raw;
   cdc_bits #(.W(1+1+1+1+9)) u_st_pkt (.clk(pkt_clk),
     .d({tx_en, tx_in_burst, pz_running | rb_en, pz_done, b_status}),

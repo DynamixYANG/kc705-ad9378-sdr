@@ -102,10 +102,17 @@ module burst_dma #(
   wire        r_ret   = m_axi_rvalid && m_axi_rready;
 
   assign m_axi_rready  = 1'b1;          // room was reserved by the credit counter
-  assign m_axis_tdata  = m_axi_rdata;
   reg r_drop;                            // after rd_stop, discard data still in flight
-  assign m_axis_tvalid = m_axi_rvalid && !r_drop;
-  assign rd_active = rd_busy || r_drop || (r_outstanding != 0) || m_axi_arvalid;
+  // R data registered once before the FIFO (timing: the MIG / interconnect R channel is not re-timed)
+  reg [DW-1:0] r_q;
+  reg          r_qv = 1'b0;
+  always @(posedge clk) begin
+    r_q  <= m_axi_rdata;
+    r_qv <= m_axi_rvalid && !r_drop && !rst;
+  end
+  assign m_axis_tdata  = r_q;
+  assign m_axis_tvalid = r_qv;
+  assign rd_active = rd_busy || r_drop || (r_outstanding != 0) || m_axi_arvalid || r_qv;
 
   always @(posedge clk) begin
     if (rst) begin
@@ -166,13 +173,36 @@ module burst_dma #(
   wire        w_issue = !w_active && !m_axi_awvalid && (w_avail != 0) &&
                         (w_full_burst || w_flushing) && (w_bursts_out < 8);
 
-  assign m_axi_wdata  = s_axis_tdata;
+  // W channel through a 2-entry skid buffer: wvalid / wdata / wlast come from registers and wready
+  // never reaches the FIFO. Beats are counted as they enter the buffer.
+  reg          wo_v = 1'b0, wsp_v = 1'b0;
+  reg [DW-1:0] wo_d, wsp_d;
+  reg          wo_l, wsp_l;
+  wire         w_in_ready = !wsp_v;
+  wire         w_in_fire  = w_active && s_axis_tvalid && w_in_ready;
+  wire         w_in_last  = (w_beats_left == 1);
+  always @(posedge clk) begin
+    if (rst) begin
+      wo_v <= 1'b0; wsp_v <= 1'b0;
+    end else if (!wo_v || m_axi_wready) begin
+      if (wsp_v) begin
+        wo_v <= 1'b1; wo_d <= wsp_d; wo_l <= wsp_l; wsp_v <= 1'b0;
+      end else if (w_in_fire) begin
+        wo_v <= 1'b1; wo_d <= s_axis_tdata; wo_l <= w_in_last;
+      end else begin
+        wo_v <= 1'b0;
+      end
+    end else if (w_in_fire) begin
+      wsp_v <= 1'b1; wsp_d <= s_axis_tdata; wsp_l <= w_in_last;
+    end
+  end
+  assign m_axi_wdata  = wo_d;
   assign m_axi_wstrb  = {BB{1'b1}};
-  assign m_axi_wvalid = w_active && s_axis_tvalid;
-  assign m_axi_wlast  = (w_beats_left == 1);
-  assign s_axis_tready = w_active && m_axi_wready;
+  assign m_axi_wvalid = wo_v;
+  assign m_axi_wlast  = wo_l;
+  assign s_axis_tready = w_active && w_in_ready;
   assign m_axi_bready = 1'b1;
-  assign wr_idle = !w_active && !m_axi_awvalid && (w_bursts_out == 0) && (w_avail == 0);
+  assign wr_idle = !w_active && !m_axi_awvalid && (w_bursts_out == 0) && (w_avail == 0) && !wo_v && !wsp_v;
 
   always @(posedge clk) begin
     if (rst) begin
@@ -196,7 +226,7 @@ module burst_dma #(
         len_q[len_wp] <= w_can;
         len_wp        <= len_wp + 1;
       end
-      if (m_axi_wvalid && m_axi_wready) begin
+      if (w_in_fire) begin
         w_beats_left <= w_beats_left - 1;
         if (w_beats_left == 1) w_active <= 0;
       end

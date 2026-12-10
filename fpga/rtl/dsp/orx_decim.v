@@ -8,9 +8,9 @@
 `timescale 1ns/1ps
 `default_nettype none
 module orx_decim #(
-  parameter [63:0] LAT_1 = 64'd31,
-  parameter [63:0] LAT_2 = 64'd79,
-  parameter [63:0] LAT_3 = 64'd167
+  parameter [63:0] LAT_1 = 64'd37,
+  parameter [63:0] LAT_2 = 64'd95,
+  parameter [63:0] LAT_3 = 64'd191
 ) (
   input  wire         clk,
   input  wire         rst,

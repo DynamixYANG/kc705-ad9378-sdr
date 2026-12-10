@@ -56,6 +56,8 @@ module orx_packetizer #(
   reg         c_sc12;
   reg  [1:0]  c_mask;
   reg  [5:0]  c_tpw;          // time increment per input word
+  reg  [63:0] start_m2 = 64'd0;   // start_time - 2, registered (start_time is static while armed)
+  always @(posedge clk) start_m2 <= (start_time < 64'd2) ? 64'd0 : start_time - 64'd2;
   reg  [31:0] c_win;          // input words per packet (multiple of 4 for sc12)
   reg  [63:0] c_total;        // input words for a finite capture, 0 = continuous
 
@@ -164,7 +166,7 @@ module orx_packetizer #(
         end
         S_WAIT: begin
           if (!enable) state <= S_IDLE;
-          else if (time_now + 64'd2 >= start_time) state <= S_RUN;  // first word in S_RUN has time >= start_time
+          else if (time_now >= start_m2) state <= S_RUN;  // first word in S_RUN has time >= start_time
         end
         S_RUN: begin
           if (!enable) stop_req <= 1'b1;

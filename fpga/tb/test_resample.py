@@ -73,6 +73,10 @@ async def orx_run(dut, log2d, gen, ncyc):
 async def orx_decimation(dut):
     if dut._name != "orx_decim":
         return
+    # the filter windows have no reset: drive the inputs before the first clock edge (no X in the window)
+    dut.bus.value = 0
+    dut.bus_t.value = 0
+    dut.rst.value = 1
     cocotb.start_soon(Clock(dut.clk, 4, unit="ns").start())
     amp = 0.5 * 32767
     for log2d in (1, 2, 3):
@@ -97,13 +101,14 @@ async def orx_decimation(dut):
         # impulse at a known time: the output peak must be stamped with that time (to one output sample)
         T = 4000 + 2 * D * 37 + 1
         out = await orx_run(dut, log2d, lambda t: 30000.0 if t == T else 0.0, 3000 + 300 * D)
-        pk = max(out, key=lambda p: abs(p[1]))
+        # skip the start: the windows still hold the previous run's tone (they are not reset)
+        pk = max((p for p in out if 2000 <= p[0] < 1 << 62), key=lambda p: abs(p[1]))
         dut._log.info("decim /%d: impulse at %d, peak stamped %d", D, T, pk[0])
         assert os.environ.get("CAL") or abs(pk[0] - T) <= D, (log2d, T, pk[0])
 
 
 def test_orx_decim():
-    tbutil.run("orx_decim", [DSP / "orx_decim.v", DSP / "hb_dec.v"], "test_resample",
+    tbutil.run("orx_decim", [DSP / "orx_decim.v", DSP / "hb_dec.v", DSP / "hb_mac.v"], "test_resample",
                includes=[DSP], parameters={})
 
 
@@ -149,6 +154,11 @@ async def tx_run(dut, log2d, mask, gen, ncyc):
 async def tx_interpolation(dut):
     if dut._name != "tx_interp":
         return
+    dut.word.value = 0
+    dut.time_now.value = 0
+    dut.rst.value = 1
+    dut.log2d.value = 0
+    dut.chan_mask.value = 3
     cocotb.start_soon(Clock(dut.clk, 4, unit="ns").start())
     amp = 0.5 * 32767
     for log2d in (1, 2, 3):
@@ -167,7 +177,8 @@ async def tx_interpolation(dut):
                 y = x1[400 * D:]
                 assert abs(tone_db(y, -fh / D) - tone_db(x, fh / D)) < 0.1
             else:
-                assert np.max(np.abs(x1)) == 0
+                # the filter windows are not reset: the previous run's tail flushes out within the latency
+                assert np.max(np.abs(x1[64 * D:])) == 0
         # impulse: host sample 0 of a word pulled at clock c appears at the DAC at a fixed delay
         x0, _, first = await tx_run(dut, log2d, 3, lambda k, ch: 30000.0 if (k == 64 and ch == 0) else 0.0, 400 * D)
         pk = int(np.argmax(np.abs(x0)))
@@ -176,8 +187,8 @@ async def tx_interpolation(dut):
         pull = 2 * (first + 32 * D)
         dut._log.info("interp x%d: impulse pulled at tick %d, at the DAC at tick %d (delay %d)", D, pull, pk, pk - pull)
         assert pull % (2 * D) == 0
-        assert pk - pull == {1: 35, 2: 87, 3: 183}[log2d] or os.environ.get("CAL"), pk - pull
+        assert pk - pull == {1: 45, 2: 109, 3: 213}[log2d] or os.environ.get("CAL"), pk - pull
 
 
 def test_tx_interp():
-    tbutil.run("tx_interp", [DSP / "tx_interp.v", DSP / "hb_int.v"], "test_resample", includes=[DSP])
+    tbutil.run("tx_interp", [DSP / "tx_interp.v", DSP / "hb_int.v", DSP / "hb_mac.v"], "test_resample", includes=[DSP])

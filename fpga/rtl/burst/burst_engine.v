@@ -79,6 +79,9 @@ module burst_engine #(
   // settled in ui_clk before the pulse arrives.
   reg rd_start_d, rd_stop_d, wr_start_d, wr_flush_d;
   reg [11:0] cmd_dly;
+  // time_now + 2 (time_now advances by 2 per clock), registered so the trigger compare starts from registers
+  reg [63:0] t_next = 64'd0;
+  always @(posedge clk) t_next <= time_now + 64'd4;
   always @(posedge clk) cmd_dly <= {cmd_dly[7:0], rd_start_d, rd_stop_d, wr_start_d, wr_flush_d};
   wire rd_start_u, rd_stop_u, wr_start_u, wr_flush_u;
   cdc_pulse u_p0 (.src_clk(clk), .src_pulse(cmd_dly[11]), .dst_clk(ui_clk), .dst_pulse(rd_start_u));
@@ -258,9 +261,9 @@ module burst_engine #(
           // wait for prefetch, then for the trigger time (the first RUN cycle has time_now == trig)
           // (FIFO depth excludes up to 16 words held in its output registers and width adapter)
           if ((!do_play || rq_words >= prefill || (rq_tvalid && rq_words + 32'd16 >= prefill)) &&
-              (mode[2] || time_now + 64'd2 >= trig_time)) begin
+              (mode[2] || t_next >= trig_time)) begin
             st <= B_RUN;
-            cap_t0 <= time_now + 64'd2;
+            cap_t0 <= t_next;
           end
         end
         B_RUN: begin

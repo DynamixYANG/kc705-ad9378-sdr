@@ -312,7 +312,7 @@ def test_dp_core():
            "dp/sc12_pack.v", "dp/sc12_unpack.v", "dp/timekeeper.v", "dp/tdd_ctrl.v", "dp/credit_gen.v",
            "dp/transport_mux.v", "dp/iq_chan.v", "burst/burst_engine.v", "burst/burst_dma.v",
            "xport/udp_xport.v", "xport/udp_ctrl.v",
-           "dsp/hb_dec.v", "dsp/hb_int.v", "dsp/orx_decim.v", "dsp/tx_interp.v"]
+           "dsp/hb_mac.v", "dsp/hb_dec.v", "dsp/hb_int.v", "dsp/orx_decim.v", "dsp/tx_interp.v"]
     run("kc705_dp_core", [RTL / f for f in rtl] + [E / f"{n}.v" for n in eth] + [X / f"{n}.v" for n in axis],
         "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500,
                                     # 2 ORx slots to exercise the generic packer; the AD9378-2 image uses
