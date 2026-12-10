@@ -8,6 +8,8 @@ struct emu {
 	uint32_t ad9528_sysref_ctrl;
 	unsigned ad9528_writes, spi_frames;
 	int ad9378_4wire, ad9378_dead, ad9528_dead, fru_present, sysref_req_broken;
+	int lcd_present, lcd_reinits;
+	char lcd[32];   /* LCD text buffer, chars 0..15 line 1 */
 	uint32_t gpio_stuck_mask, gpio_stuck_val;
 };
 extern struct emu emu;

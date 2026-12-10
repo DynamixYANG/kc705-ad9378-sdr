@@ -29,6 +29,7 @@ generate_target all $bd_file
 add_files -norecurse [make_wrapper -files $bd_file -top]
 
 add_files -norecurse [glob "$root/rtl/*.v"]
+add_files -norecurse [file normalize "$root/../rtl/common/lcd1602.v"]   ;# shared LCD core
 add_files -fileset constrs_1 -norecurse [glob "$root/constr/*.xdc"]
 set_property top system_top [current_fileset]
 update_compile_order -fileset sources_1

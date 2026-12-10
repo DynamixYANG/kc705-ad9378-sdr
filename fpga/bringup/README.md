@@ -39,6 +39,17 @@ LED：LED0 闪烁 = 固件在跑；LED1 = AD9528 PLL2 锁定；LED2 = AD9378 SPI
 LED4 = SYSREF 正确；LED5 = 自检全部通过；LED6 = FPGA 已加载（硬件分频 200 MHz 闪烁）；
 LED7 = GBTCLK1 有时钟（硬件分频参考时钟闪烁，不依赖 MicroBlaze）。
 
+板载 16x2 LCD 显示简要状态，空闲时每 0.5 s 重新读一次 AD9528 锁定状态：
+
+```
+9528 P1:-- P2:LK     第 1 行：AD9528 PLL1/PLL2，LK = 锁定，-- = 未锁；SPI 不通时显示 9528 SPI FAIL
+9378 OK   F0 W1      第 2 行：AD9378 SPI 校验 OK/FAIL，以及自检失败数 F、警告数 W
+```
+
+上电后、固件运行前，LCD 显示 `KC705 bring-up`（由 FPGA 自己写，能看到这行就说明比特流已加载）。
+LCD 驱动核心是 `fpga/rtl/common/lcd1602.v`，输入是 32 个字符的总线，主设计可以直接用硬件状态
+（例如 JESD 链路状态）驱动它，不需要处理器。
+
 ## 构建（本地，Vivado 2023.2）
 
 ```bash
@@ -92,6 +103,7 @@ pins                  显示控制线和 JESD SYNC 电平
 pin <bit> 0|1|z       单独驱动或释放 gpio_fmc 的某一位（位定义见 rtl/system_top.v）
 sync 0|1              驱动 JESD SYNCINB0/1
 i2c / fru / si5324    I2C 扫描 / 读子卡 FRU / Si5324 状态
+lcd                   重新初始化 LCD 并刷新状态（LCD 插拔后用）
 ```
 
 频率计通道：0 GBTCLK1（AD9528 FPGA_REF_CLK）、1 GBTCLK0、2 FMC SYSREF、3 Si5324、4 Si570、
@@ -115,7 +127,7 @@ i2c / fru / si5324    I2C 扫描 / 读子卡 FRU / Si5324 状态
 ## 离线验证（不需要 Vivado 和板子）
 
 ```bash
-fpga/bringup/sim/run_sim.sh              # 频率计 RTL 仿真（Icarus Verilog）
+fpga/bringup/sim/run_sim.sh              # 频率计和 LCD 驱动 RTL 仿真（Icarus Verilog）
 make -C fpga/bringup/sw/test             # 固件在主机上跑，对接软件板卡模型
 ```
 
@@ -137,6 +149,7 @@ GPIO_7 短路、SYSREF_REQ 断开这几种情况下自检的判断是否正确�
 ```
 rtl/system_top.v               顶层：I/O 缓冲、频率计、心跳 LED
 rtl/bringup_freq_counter.v     8 通道频率/边沿计数器（AXI-Lite）
+rtl/axi_lcd1602.v              16x2 LCD 的 AXI-Lite 文本缓冲（核心在 ../rtl/common/lcd1602.v）
 constr/kc705_bringup.xdc       KC705 板载引脚与时序
 constr/fmc_ad9378.xdc          FMC HPC 子卡引脚（换卡只改这里）
 scripts/build.tcl, bd.tcl      Vivado 工程与 block design

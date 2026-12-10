@@ -23,6 +23,15 @@ blocks:
       - {name: UPTIME_HI,   offset: 0x24, access: ro}
       - {name: FREQ,        offset: 0x40, access: ro, count: 8, desc: "Edges per gate; Hz = FREQ * REF_HZ / GATE_CYCLES"}
       - {name: TOTAL,       offset: 0x80, access: ro, count: 8, desc: Edges since configuration (wraps)}
+  - name: LCD
+    base: 0x44A20000
+    tag: "LCD1"
+    version: 1
+    desc: KC705 16x2 character LCD text buffer (rtl/axi_lcd1602.v, core fpga/rtl/common/lcd1602.v)
+    regs:
+      - {name: BLOCK_ID, offset: 0x00, access: ro, reset: 0x4C434431, desc: '"LCD1"'}
+      - {name: CTRL,     offset: 0x04, access: rw, desc: "write bit0 = 1: re-run panel init; read bit0 = ready (init done)"}
+      - {name: TEXT,     offset: 0x10, access: rw, count: 8, desc: "4 chars per word, char 4k in bits 7:0; chars 0..15 line 1, 16..31 line 2"}
 
 channels:
   0: FMC GBTCLK1 (B20/B21), AD9528 OUT1 FPGA_REF_CLK, GTX Quad 118 refclk1

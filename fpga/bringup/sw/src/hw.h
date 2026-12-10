@@ -16,6 +16,7 @@
 #define IIC_BASE        0x40800000u
 #define SPI_BASE        0x44A00000u
 #define FC_BASE         0x44A10000u
+#define LCD_BASE        0x44A20000u
 
 /* ---- AXI GPIO */
 #define GPIO_DATA   0x00u
@@ -92,6 +93,12 @@
 #define FC_FREQ(n)      (0x40u + 4u * (n))
 #define FC_TOTAL(n)     (0x80u + 4u * (n))
 #define FC_BLOCK_ID_VALUE  0x42520001u
+
+/* 16x2 LCD (rtl/axi_lcd1602.v) */
+#define LCD_BLOCK_ID    0x00u
+#define LCD_CTRL        0x04u       /* write bit0: re-init panel; read bit0: ready */
+#define LCD_TEXT(k)     (0x10u + 4u * (k))   /* k = 0..7, 4 chars each, char 4k in bits 7:0 */
+#define LCD_BLOCK_ID_VALUE 0x4C434431u
 #define FC_DEVICE_ID_VALUE 0x4B373035u
 
 enum fc_channel {

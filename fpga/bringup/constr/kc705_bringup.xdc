@@ -24,6 +24,16 @@ set_property -dict {PACKAGE_PIN K21 IOSTANDARD LVCMOS25 DRIVE 8 SLEW SLOW} [get_
 set_property -dict {PACKAGE_PIN L21 IOSTANDARD LVCMOS25 DRIVE 8 SLEW SLOW} [get_ports iic_sda]
 set_property -dict {PACKAGE_PIN P23 IOSTANDARD LVCMOS25} [get_ports iic_mux_rst_n]
 
+# 16x2 character LCD (HD44780, 4-bit, level shifted on the board), bank 33 at 1.5 V
+set_property -dict {PACKAGE_PIN AA13 IOSTANDARD LVCMOS15} [get_ports {lcd_db[0]}]   ;# LCD_DB4_LS
+set_property -dict {PACKAGE_PIN AA10 IOSTANDARD LVCMOS15} [get_ports {lcd_db[1]}]   ;# LCD_DB5_LS
+set_property -dict {PACKAGE_PIN AA11 IOSTANDARD LVCMOS15} [get_ports {lcd_db[2]}]   ;# LCD_DB6_LS
+set_property -dict {PACKAGE_PIN Y10  IOSTANDARD LVCMOS15} [get_ports {lcd_db[3]}]   ;# LCD_DB7_LS
+set_property -dict {PACKAGE_PIN AB10 IOSTANDARD LVCMOS15} [get_ports lcd_e]         ;# LCD_E_LS
+set_property -dict {PACKAGE_PIN Y11  IOSTANDARD LVCMOS15} [get_ports lcd_rs]        ;# LCD_RS_LS
+set_property -dict {PACKAGE_PIN AB13 IOSTANDARD LVCMOS15} [get_ports lcd_rw]        ;# LCD_RW_LS
+set_false_path -to [get_ports {lcd_db[*] lcd_e lcd_rs lcd_rw}]
+
 # User LEDs, DIP switches, push buttons
 set_property -dict {PACKAGE_PIN AB8  IOSTANDARD LVCMOS15} [get_ports {led[0]}]
 set_property -dict {PACKAGE_PIN AA8  IOSTANDARD LVCMOS15} [get_ports {led[1]}]

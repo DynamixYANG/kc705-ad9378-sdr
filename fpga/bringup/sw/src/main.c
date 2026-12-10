@@ -12,8 +12,9 @@
 #include "board_i2c.h"
 #include "ad9528.h"
 #include "ad9378.h"
+#include "lcd.h"
 
-#define FW_VERSION "0.1"
+#define FW_VERSION "0.2"
 
 static struct ad9528_cfg clk_cfg = {
 	.dev_clk_hz = 245760000u,  /* AD9378 device clock = FPGA GTX reference */
@@ -21,6 +22,35 @@ static struct ad9528_cfg clk_cfg = {
 };
 
 static char msg[96];
+
+/* ------------------------------------------------------------------ LCD status
+ * line 1: AD9528   "9528 P1:-- P2:LK"   LK = PLL locked, -- = not locked; "9528 SPI FAIL"
+ * line 2: AD9378 SPI and self-test totals  "9378 OK   F0 W1"  (F = failures, W = warnings)
+ * Line 1 is refreshed every 0.5 s from the AD9528 while the console is idle. */
+enum { ST_UNTESTED = -1, ST_FAIL = 0, ST_OK = 1 };
+static int st_clk = ST_UNTESTED, st_ad9378 = ST_UNTESTED, have_lcd;
+
+static void lcd_status(int read_pll)
+{
+	static uint32_t rb;
+	char l[24];
+	if (!have_lcd)
+		return;
+	if (st_clk == ST_UNTESTED)
+		lcd_line(0, "9528 --");
+	else if (st_clk == ST_FAIL)
+		lcd_line(0, "9528 SPI FAIL");
+	else {
+		if (read_pll && ad9528_readback(&rb))
+			rb = 0;
+		csprintf(l, "9528 P1:%s P2:%s", (rb & AD9528_RB_PLL1_LOCKED) ? "LK" : "--",
+			 (rb & AD9528_RB_PLL2_LOCKED) ? "LK" : "--");
+		lcd_line(0, l);
+	}
+	csprintf(l, "9378 %-4s F%d W%d", st_ad9378 == ST_OK ? "OK" : st_ad9378 == ST_FAIL ? "FAIL" : "--",
+		 results_fail(), results_warn());
+	lcd_line(1, l);
+}
 
 /* ------------------------------------------------------------------ helpers */
 static uint32_t ppm_off(uint32_t meas, uint32_t want)
@@ -180,11 +210,13 @@ static int step_ad9528(void)
 	r = ad9528_reset_and_id(&id);
 	cprintf("    chip ID regs 0x006..0x003 = 0x%08x (expect 0x..00FF05)\r\n", (unsigned)id);
 	if (r) {
+		st_clk = ST_FAIL;
 		result(R_FAIL, "AD9528 SPI read of chip ID",
 		       id == 0 || id == 0xFFFFFFFFu ? "MISO stuck: check SPI wiring, CS1, card power, VADJ = 2.5 V" : "unexpected ID");
 		return -1;
 	}
 	result(R_PASS, "AD9528 SPI read of chip ID", NULL);
+	st_clk = ST_OK;
 
 	fmt_hz(b, clk_cfg.dev_clk_hz);
 	cprintf("    configuring: VCXO 122.88 MHz, PLL2 VCO 3686.4 MHz, device clock %s\r\n", b);
@@ -259,12 +291,14 @@ static int step_ad9378(void)
 	ad9378_reset();
 	fails = ad9378_spi_verify(&id);
 	if (fails) {
+		st_ad9378 = ST_FAIL;
 		result(R_FAIL, "AD9378 SPI read/write verification",
 		       "check RESETB (H10), CS0 (D14), SPI wiring, card supplies");
 		leds_set(LED_SPI, 0);
 		return -1;
 	}
 	result(R_PASS, "AD9378 SPI read/write verification", NULL);
+	st_ad9378 = ST_OK;
 	result(id.product_id == 3 ? R_PASS : R_WARN, "AD9378 product ID = 3 (AD9378-2 Tx/ORx)",
 	       ad9378_product_name(id.product_id));
 	result(id.silicon_rev >= 0xB1 ? R_PASS : R_WARN, "AD9378 silicon revision >= 0xB1", NULL);
@@ -306,6 +340,11 @@ static void run_all(int verbose)
 {
 	int clk_ok;
 	results_reset();
+	st_clk = st_ad9378 = ST_UNTESTED;
+	if (have_lcd) {
+		lcd_line(0, "self-test ...");
+		lcd_line(1, "");
+	}
 	leds_set(LED_CLK | LED_SPI | LED_REFCLK | LED_SYSREF | LED_PASS, 0);
 	cprintf("\r\n===== KC705 + AD9378 bring-up self-test =====\r\n");
 	if (step_platform())
@@ -324,6 +363,7 @@ out:
 	cprintf("\r\n===== %d passed, %d failed, %d warnings: %s =====\r\n", results_pass(), results_fail(),
 		results_warn(), results_fail() ? "FAIL" : "PASS");
 	leds_set(LED_PASS, results_fail() == 0);
+	lcd_status(1);
 }
 
 /* ------------------------------------------------------------------ console */
@@ -348,7 +388,8 @@ static void help(void)
 	"  sync <0|1>            drive JESD SYNCINB0/1 (rx_sync, rx_os_sync)\r\n"
 	"  i2c                   scan all PCA9548 channels\r\n"
 	"  fru                   read FMC FRU EEPROM\r\n"
-	"  si5324                Si5324 identity / status\r\n");
+	"  si5324                Si5324 identity / status\r\n"
+	"  lcd                   re-initialise the 16x2 LCD and redraw the status\r\n");
 }
 
 static int parse_dev(const char *s)
@@ -426,8 +467,11 @@ static void cmd(char *line)
 		clk_cfg.sysref_hz = parse_num(argv[2], clk_cfg.sysref_hz / 1000u) * 1000u;
 		if (ad9528_reset_and_id(&id)) {
 			cprintf("  AD9528 chip ID mismatch: 0x%08x\r\n", (unsigned)id);
+			st_clk = ST_FAIL;
+			lcd_status(0);
 			return;
 		}
+		st_clk = ST_OK;
 		cprintf("  AD9528 setup: %d (0 = PLL2 locked); device clock ", ad9528_setup(&clk_cfg));
 		print_hz(ad9528_dev_clk_hz());
 		cprintf(", SYSREF %u Hz\r\n", (unsigned)ad9528_sysref_hz());
@@ -503,6 +547,13 @@ static void cmd(char *line)
 		fmc_fru_read(1);
 	} else if (!strcmp(argv[0], "si5324")) {
 		si5324_check();
+	} else if (!strcmp(argv[0], "lcd")) {
+		have_lcd = lcd_present() == 0;
+		cprintf("  LCD block %s\r\n", have_lcd ? "found" : "not found");
+		if (have_lcd) {
+			lcd_reinit();
+			lcd_status(1);
+		}
 	} else {
 		cprintf("  unknown command, type help\r\n");
 	}
@@ -519,6 +570,9 @@ int main(void)
 	iic_init();
 	leds_set(LED_ALIVE, 1);
 	cprintf("\r\n\r\nKC705 + AD9378 bring-up firmware %s\r\n", FW_VERSION);
+	have_lcd = lcd_present() == 0;
+	if (!have_lcd)
+		cprintf("LCD block not found at 0x%08x, LCD status disabled\r\n", (unsigned)LCD_BASE);
 
 	run_all(0);
 	help();
@@ -532,6 +586,7 @@ int main(void)
 				on = !on;
 				leds_set(LED_ALIVE, on);
 				last = now;
+				lcd_status(1);   /* live AD9528 PLL state */
 			}
 		}
 		uart_getline(line, sizeof(line));

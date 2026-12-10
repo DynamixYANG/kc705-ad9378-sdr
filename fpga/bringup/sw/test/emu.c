@@ -137,6 +137,15 @@ static uint32_t sysref_total;
 uint32_t Xil_In32(uint32_t addr)
 {
 	uptime += 50;   /* every access costs 0.5 us of emulated time */
+	if (addr >= LCD_BASE && addr < LCD_BASE + 0x1000) {
+		uint32_t o = addr - LCD_BASE;
+		if (o == LCD_BLOCK_ID) return emu.lcd_present ? LCD_BLOCK_ID_VALUE : 0;
+		if (o == LCD_CTRL) return 1;
+		if (o >= LCD_TEXT(0) && o <= LCD_TEXT(7))
+			return (uint32_t)(uint8_t)emu.lcd[o - LCD_TEXT(0)] | (uint32_t)(uint8_t)emu.lcd[o - LCD_TEXT(0) + 1] << 8 |
+			       (uint32_t)(uint8_t)emu.lcd[o - LCD_TEXT(0) + 2] << 16 | (uint32_t)(uint8_t)emu.lcd[o - LCD_TEXT(0) + 3] << 24;
+		return 0;
+	}
 	if (addr >= FC_BASE && addr < FC_BASE + 0x1000) {
 		uint32_t o = addr - FC_BASE;
 		switch (o) {
@@ -188,6 +197,13 @@ uint32_t Xil_In32(uint32_t addr)
 void Xil_Out32(uint32_t addr, uint32_t val)
 {
 	uptime += 50;
+	if (addr >= LCD_BASE + LCD_TEXT(0) && addr <= LCD_BASE + LCD_TEXT(7)) {
+		unsigned o = addr - LCD_BASE - LCD_TEXT(0), i;
+		for (i = 0; i < 4; i++)
+			emu.lcd[o + i] = (char)(val >> (8 * i));
+		return;
+	}
+	if (addr == LCD_BASE + LCD_CTRL) { emu.lcd_reinits++; return; }
 	if (addr == FC_BASE + FC_SCRATCH) { fc_scratch = val; return; }
 	if (addr == FC_BASE + FC_GATE_CYCLES) { fc_gate = val < 1000 ? 1000 : val; return; }
 	switch (addr) {
@@ -301,6 +317,7 @@ void emu_reset(void)
 	emu.clk_hz[FC_CH_SYSCLK] = 200000000u;
 	emu.misc_in = MISC_I_TX_SYNC | MISC_I_TX_SYNC_1;
 	emu.fru_present = 1;
+	emu.lcd_present = 1;
 	emu.fmc_tri = ~FMC_OUTPUTS_DEFAULT;
 	ad9528_reset_model();
 	ad9378_reset_model();

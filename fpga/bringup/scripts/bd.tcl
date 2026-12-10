@@ -11,6 +11,7 @@
 ##   0x4080_0000  iic        AXI IIC (KC705 main I2C bus)
 ##   0x44A0_0000  spi        AXI Quad SPI, standard mode, 2 chip selects, 6.25 MHz SCK (C_SCK_RATIO 16; 32 is rejected by 2023.2)
 ##   0x44A1_0000  M_AXI_FC   bring-up frequency counter (rtl/bringup_freq_counter.v)
+##   0x44A2_0000  M_AXI_LCD  16x2 LCD (rtl/axi_lcd1602.v, core ../rtl/common/lcd1602.v)
 ###############################################################################
 
 # Latest installed version of an IP, so the script does not break on IP minor-version bumps.
@@ -57,7 +58,18 @@ set_property -dict [list \
   CONFIG.HAS_QOS 0 \
   CONFIG.HAS_REGION 0 \
   CONFIG.FREQ_HZ 100000000] [get_bd_intf_ports M_AXI_FC]
-set_property -dict [list CONFIG.ASSOCIATED_BUSIF M_AXI_FC CONFIG.ASSOCIATED_RESET cpu_resetn \
+create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 M_AXI_LCD
+set_property -dict [list \
+  CONFIG.PROTOCOL AXI4LITE \
+  CONFIG.ADDR_WIDTH 32 \
+  CONFIG.DATA_WIDTH 32 \
+  CONFIG.HAS_BURST 0 \
+  CONFIG.HAS_CACHE 0 \
+  CONFIG.HAS_LOCK 0 \
+  CONFIG.HAS_QOS 0 \
+  CONFIG.HAS_REGION 0 \
+  CONFIG.FREQ_HZ 100000000] [get_bd_intf_ports M_AXI_LCD]
+set_property -dict [list CONFIG.ASSOCIATED_BUSIF M_AXI_FC:M_AXI_LCD CONFIG.ASSOCIATED_RESET cpu_resetn \
   CONFIG.FREQ_HZ 100000000] [get_bd_ports cpu_clk]
 
 # ---------------------------------------------------------------- clock and reset
@@ -187,7 +199,7 @@ connect_bd_net [get_bd_ports gpio_sw] [get_bd_pins gpio_bd/gpio2_io_i]
 
 # ---------------------------------------------------------------- AXI interconnect
 set xbar [create_bd_cell -type ip -vlnv [ip axi_interconnect] xbar]
-set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 7] $xbar
+set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 8] $xbar
 
 connect_bd_intf_net [get_bd_intf_pins mb/M_AXI_DP] [get_bd_intf_pins xbar/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins xbar/M00_AXI] [get_bd_intf_pins gpio_fmc/S_AXI]
@@ -197,10 +209,11 @@ connect_bd_intf_net [get_bd_intf_pins xbar/M03_AXI] [get_bd_intf_pins uart/S_AXI
 connect_bd_intf_net [get_bd_intf_pins xbar/M04_AXI] [get_bd_intf_pins iic/S_AXI]
 connect_bd_intf_net [get_bd_intf_pins xbar/M05_AXI] [get_bd_intf_pins spi/AXI_LITE]
 connect_bd_intf_net [get_bd_intf_pins xbar/M06_AXI] [get_bd_intf_ports M_AXI_FC]
+connect_bd_intf_net [get_bd_intf_pins xbar/M07_AXI] [get_bd_intf_ports M_AXI_LCD]
 
 set aclk_pins [list xbar/ACLK xbar/S00_ACLK]
 set arst_pins [list xbar/ARESETN xbar/S00_ARESETN]
-for {set i 0} {$i < 7} {incr i} {
+for {set i 0} {$i < 8} {incr i} {
   lappend aclk_pins [format "xbar/M%02d_ACLK" $i]
   lappend arst_pins [format "xbar/M%02d_ARESETN" $i]
 }
@@ -223,6 +236,7 @@ assign_bd_address -offset 0x40600000 -range 0x10000 -target_address_space $dspac
 assign_bd_address -offset 0x40800000 -range 0x10000 -target_address_space $dspace [get_bd_addr_segs iic/S_AXI/Reg]
 assign_bd_address -offset 0x44A00000 -range 0x10000 -target_address_space $dspace [get_bd_addr_segs spi/AXI_LITE/Reg]
 assign_bd_address -offset 0x44A10000 -range 0x10000 -target_address_space $dspace [get_bd_addr_segs M_AXI_FC/Reg]
+assign_bd_address -offset 0x44A20000 -range 0x10000 -target_address_space $dspace [get_bd_addr_segs M_AXI_LCD/Reg]
 
 validate_bd_design
 save_bd_design

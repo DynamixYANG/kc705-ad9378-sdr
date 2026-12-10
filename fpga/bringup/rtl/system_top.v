@@ -35,6 +35,10 @@ module system_top (
   output wire        iic_mux_rst_n,
 
   output wire [7:0]  led,
+  output wire [3:0]  lcd_db,
+  output wire        lcd_e,
+  output wire        lcd_rs,
+  output wire        lcd_rw,
   input  wire [3:0]  dip_sw,
   input  wire [4:0]  btn,
 
@@ -147,6 +151,11 @@ module system_top (
   wire [11:0] fc_awaddr, fc_araddr;
   wire [31:0] fc_awaddr32, fc_araddr32, fc_wdata, fc_rdata;
   wire [3:0]  fc_wstrb;
+  wire [31:0] lcd_awaddr32, lcd_araddr32, lcd_wdata, lcd_rdata;
+  wire [3:0]  lcd_wstrb;
+  wire [1:0]  lcd_bresp, lcd_rresp;
+  wire        lcd_awvalid, lcd_awready, lcd_wvalid, lcd_wready, lcd_bvalid, lcd_bready;
+  wire        lcd_arvalid, lcd_arready, lcd_rvalid, lcd_rready;
   wire [1:0]  fc_bresp, fc_rresp;
   wire        fc_awvalid, fc_awready, fc_wvalid, fc_wready, fc_bvalid, fc_bready;
   wire        fc_arvalid, fc_arready, fc_rvalid, fc_rready;
@@ -189,7 +198,26 @@ module system_top (
     .M_AXI_FC_rdata   (fc_rdata),
     .M_AXI_FC_rresp   (fc_rresp),
     .M_AXI_FC_rvalid  (fc_rvalid),
-    .M_AXI_FC_rready  (fc_rready)
+    .M_AXI_FC_rready  (fc_rready),
+    .M_AXI_LCD_awaddr  (lcd_awaddr32),
+    .M_AXI_LCD_awprot  (),
+    .M_AXI_LCD_awvalid (lcd_awvalid),
+    .M_AXI_LCD_awready (lcd_awready),
+    .M_AXI_LCD_wdata   (lcd_wdata),
+    .M_AXI_LCD_wstrb   (lcd_wstrb),
+    .M_AXI_LCD_wvalid  (lcd_wvalid),
+    .M_AXI_LCD_wready  (lcd_wready),
+    .M_AXI_LCD_bresp   (lcd_bresp),
+    .M_AXI_LCD_bvalid  (lcd_bvalid),
+    .M_AXI_LCD_bready  (lcd_bready),
+    .M_AXI_LCD_araddr  (lcd_araddr32),
+    .M_AXI_LCD_arprot  (),
+    .M_AXI_LCD_arvalid (lcd_arvalid),
+    .M_AXI_LCD_arready (lcd_arready),
+    .M_AXI_LCD_rdata   (lcd_rdata),
+    .M_AXI_LCD_rresp   (lcd_rresp),
+    .M_AXI_LCD_rvalid  (lcd_rvalid),
+    .M_AXI_LCD_rready  (lcd_rready)
   );
   assign spi_csn_ad9378 = spi_csn[0];
   assign spi_csn_ad9528 = spi_csn[1];
@@ -223,6 +251,33 @@ module system_top (
     .build_time    (usr_access),
     .meas_clk      ({sys_clk_200, user_sma_clk_g, sma_mgt_clk_g, si570_clk_g,
                      si5324_clk_g, sysref_g, gbtclk0_g, gbtclk1_g})
+  );
+
+  // ---------------------------------------------------------------- 16x2 LCD (firmware status)
+  axi_lcd1602 #(.CLK_HZ(100000000)) i_lcd (
+    .s_axi_aclk    (cpu_clk),
+    .s_axi_aresetn (cpu_resetn),
+    .s_axi_awaddr  (lcd_awaddr32[11:0]),
+    .s_axi_awvalid (lcd_awvalid),
+    .s_axi_awready (lcd_awready),
+    .s_axi_wdata   (lcd_wdata),
+    .s_axi_wstrb   (lcd_wstrb),
+    .s_axi_wvalid  (lcd_wvalid),
+    .s_axi_wready  (lcd_wready),
+    .s_axi_bresp   (lcd_bresp),
+    .s_axi_bvalid  (lcd_bvalid),
+    .s_axi_bready  (lcd_bready),
+    .s_axi_araddr  (lcd_araddr32[11:0]),
+    .s_axi_arvalid (lcd_arvalid),
+    .s_axi_arready (lcd_arready),
+    .s_axi_rdata   (lcd_rdata),
+    .s_axi_rresp   (lcd_rresp),
+    .s_axi_rvalid  (lcd_rvalid),
+    .s_axi_rready  (lcd_rready),
+    .lcd_db        (lcd_db),
+    .lcd_e         (lcd_e),
+    .lcd_rs        (lcd_rs),
+    .lcd_rw        (lcd_rw)
   );
 
   // ---------------------------------------------------------------- LEDs

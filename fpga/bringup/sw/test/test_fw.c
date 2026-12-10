@@ -21,6 +21,7 @@ static void boot(void)
 	fmc_init();
 	spi_init();
 	iic_init();
+	have_lcd = lcd_present() == 0;
 	clk_cfg.dev_clk_hz = 245760000u;
 	clk_cfg.sysref_hz = 960000u;
 }
@@ -68,8 +69,24 @@ static void test_fru(void)
 	EXPECT(fru_parse(img, 256, 0) == -1, "blank EEPROM detected");
 }
 
+static int lcd_is(int line, const char *want)
+{
+	char got[17];
+	memcpy(got, emu.lcd + 16 * line, 16);
+	got[16] = 0;
+	printf("LCD line %d: \"%s\"\n", line + 1, got);
+	return strncmp(got, want, 16) == 0;
+}
+
 static void test_selftest(const char *name, void (*inject)(void), int expect_fail, int expect_warn_max)
 {
+	static const struct { const char *name, *l1, *l2; } lcd_exp[] = {
+		{"good board",                  "9528 P1:-- P2:LK", "9378 OK   F0 W1 "},
+		{"FMC card without FRU EEPROM", "9528 P1:-- P2:LK", "9378 OK   F0 W2 "},
+		{"AD9378 SPI dead",             "9528 P1:-- P2:LK", NULL},
+		{"AD9528 SPI dead",             "9528 SPI FAIL   ", "9378 OK   F1 W0 "},
+	};
+	unsigned k;
 	printf("\n######## scenario: %s\n", name);
 	boot();
 	if (inject)
@@ -79,6 +96,15 @@ static void test_selftest(const char *name, void (*inject)(void), int expect_fai
 	EXPECT(results_warn() <= expect_warn_max, "%s: %d warnings", name, results_warn());
 	if (!expect_fail)
 		EXPECT((emu.leds & 0x3E) == 0x3E, "%s: LEDs 0x%02x", name, (unsigned)emu.leds);
+	for (k = 0; k < sizeof(lcd_exp) / sizeof(lcd_exp[0]); k++) {
+		if (strcmp(lcd_exp[k].name, name))
+			continue;
+		EXPECT(lcd_is(0, lcd_exp[k].l1), "%s: LCD line 1", name);
+		if (lcd_exp[k].l2)
+			EXPECT(lcd_is(1, lcd_exp[k].l2), "%s: LCD line 2", name);
+		else
+			EXPECT(!strncmp(emu.lcd + 16, "9378 FAIL", 9), "%s: LCD line 2 shows FAIL", name);
+	}
 }
 
 static void no_ad9378(void) { emu.ad9378_dead = 1; }
@@ -104,13 +130,14 @@ int main(void)
 	{
 		char c1[] = "freq", c2[] = "r adrv 0x4", c3[] = "dump clk 0x3 4", c4[] = "pin 26 1",
 		     c5[] = "pins", c6[] = "clk 122.88 480", c7[] = "sysref pulse 8", c8[] = "i2c", c9[] = "help",
-		     c10[] = "gate 100", c11[] = "info", c12[] = "w clk 0x00F 1", c13[] = "bogus";
-		char *cmds[] = {c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13};
+		     c10[] = "gate 100", c11[] = "info", c12[] = "w clk 0x00F 1", c13[] = "bogus", c14[] = "lcd";
+		char *cmds[] = {c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14};
 		unsigned i;
 		for (i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
 			printf("bringup> %s\n", cmds[i]);
 			cmd(cmds[i]);
 		}
+		EXPECT(emu.lcd_reinits == 1, "lcd command re-initialises the panel");
 		EXPECT(ad9528_sysref_hz() == 480000u, "sysref 480 kHz -> %u", (unsigned)ad9528_sysref_hz());
 	}
 	printf("\n%s (%d failures)\n", failures ? "TESTS FAILED" : "ALL TESTS PASSED", failures);

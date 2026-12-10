@@ -2,7 +2,7 @@
 #   make -C fpga/bringup/sw/test
 CC      ?= gcc
 CFLAGS  ?= -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -Wno-unused-parameter -O1 -g
-SRC      = ../src/board.c ../src/spi.c ../src/iic.c ../src/board_i2c.c ../src/ad9528.c ../src/ad9378.c
+SRC      = ../src/board.c ../src/spi.c ../src/iic.c ../src/board_i2c.c ../src/ad9528.c ../src/ad9378.c ../src/lcd.c
 BUILD   ?= /tmp/kc705_bringup_fwtest
 
 all: run
