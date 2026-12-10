@@ -136,4 +136,7 @@ MicroBlaze 地址：窗口 0x7C000000；`axi_clkgen`（器件时钟）0x43C00000
 4. AD9528 OUT1 必须给 FMC GBTCLK1 输出 245.76 MHz，SYSREF 走 FMC 差分对（见 `fmc_constr.xdc`）。GBTCLK0 在卡上是 DNI。
 5. 约束按 VADJ = 2.5 V（LVDS_25 / LVCMOS25）。卡上的 VDD_INTERFACE 由电源模块产生，也必须是 2.5 V（AD9528 的 SPI/控制线电平转换器和
    AD9378 GPIO 都参考它）。
-6. 子卡要外接 5–12 V 电源（P501），电源模块由 FMC PG_C2M（D1）使能。
+6. 子卡要外接 5–12 V 电源（P501，PJ-202A，中心正极，2 A），电源模块由 FMC PG_C2M（D1）使能。
+7. 外部参考可不接：J401 → T401 → AD9528 REFA（REF_SEL 接地），REFB 未连接。板载 122.88 MHz VCXO（Y401）给 PLL2。
+   `clock_source=internal` 时，AD9528 驱动必须让 PLL1 不使用参考（VCXO 自由运行，VCXO_VT 不能被拉到一端），
+   只锁 PLL2；`external` 时 PLL1 锁 J401 的 10 MHz。频率精度由 VCXO 决定，多板同步需要外部参考。
