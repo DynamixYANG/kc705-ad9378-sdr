@@ -9,7 +9,7 @@
 ##   0x4002_0000  gpio_bd    AXI GPIO, ch1 6 LEDs, ch2 4 DIP + 5 buttons
 ##   0x4060_0000  uart       AXI UART Lite 115200 8N1
 ##   0x4080_0000  iic        AXI IIC (KC705 main I2C bus)
-##   0x44A0_0000  spi        AXI Quad SPI, standard mode, 2 chip selects, 3.125 MHz SCK
+##   0x44A0_0000  spi        AXI Quad SPI, standard mode, 2 chip selects, 6.25 MHz SCK (C_SCK_RATIO 16; 32 is rejected by 2023.2)
 ##   0x44A1_0000  M_AXI_FC   bring-up frequency counter (rtl/bringup_freq_counter.v)
 ###############################################################################
 
@@ -130,7 +130,7 @@ set_property -dict [list \
   CONFIG.C_SPI_MODE 0 \
   CONFIG.C_USE_STARTUP 0 \
   CONFIG.C_NUM_SS_BITS 2 \
-  CONFIG.C_SCK_RATIO 32 \
+  CONFIG.C_SCK_RATIO 16 \
   CONFIG.C_NUM_TRANSFER_BITS 8 \
   CONFIG.C_FIFO_DEPTH 16] $spi
 
