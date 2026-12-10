@@ -44,8 +44,14 @@ LED7 = GBTCLK1 有时钟（硬件分频参考时钟闪烁，不依赖 MicroBlaze
 ```bash
 cd fpga/bringup
 vivado -mode batch -source scripts/build.tcl -tclargs -jobs 8   # 约 10~15 分钟
+source <Vitis 安装目录>/settings64.sh                           # 需要 XILINX_VITIS 和 mb-gcc
 xsct scripts/vitis.tcl                                          # 编译 MicroBlaze 固件
 ```
+
+Vitis 2023.2 的 embedded 安装没有旧版工作区（`setws`/`platform`/`app` 会报
+`--classic option is not supported`），所以 `vitis.tcl` 直接用 HSI 生成 BSP，再用 mb-gcc 编译
+`sw/src`。中间 `generate_app` 的链接失败（还没有 main）和 `xparameters.h` 里 DLMB/ILMB 重定义警告都是正常的。
+已在 Vivado 2023.2 上实测：时序满足（WNS +0.98 ns），约 3.9k LUT、32 个 BRAM，固件代码段约 61 KB。
 
 产物都在 `fpga/bringup/build/`（已被 .gitignore 忽略）：`kc705_bringup.bit`、`kc705_bringup.xsa`、
 `bringup.elf`，以及 `timing.rpt`、`utilization.rpt`。
@@ -134,7 +140,7 @@ rtl/bringup_freq_counter.v     8 通道频率/边沿计数器（AXI-Lite）
 constr/kc705_bringup.xdc       KC705 板载引脚与时序
 constr/fmc_ad9378.xdc          FMC HPC 子卡引脚（换卡只改这里）
 scripts/build.tcl, bd.tcl      Vivado 工程与 block design
-scripts/vitis.tcl, run.tcl     XSCT：编译固件、下载运行
+scripts/vitis.tcl, run.tcl     XSCT：编译固件（HSI + mb-gcc）、下载运行
 scripts/merge_elf.sh           固件合入比特流
 sw/src/                        MicroBlaze 固件
 sw/test/                       固件主机测试与板卡模型
