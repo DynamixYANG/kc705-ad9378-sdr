@@ -18,6 +18,7 @@
 #include "talise_arm.h"
 #include "talise_radioctrl.h"
 #include "talise_cals.h"
+#include "talise_tx.h"
 #include "talise_error.h"
 #include "talise_reg_addr_macros.h"
 #include "talise_config.h"
@@ -210,6 +211,24 @@ static void cw(int32_t khz, uint32_t scale)
 		(int)(((int64_t)incr * 491520000) / 65536), (unsigned)scale);
 }
 
+/* Tx1 average power at the AD9378 JESD input (proves the FPGA samples reach the deframer) */
+static void tx_power(void)
+{
+	taliseTxPaProtectCfg_t pa;
+	uint16_t p = 0;
+	uint32_t r;
+	memset(&pa, 0, sizeof pa);
+	pa.avgDuration = 10;
+	pa.tx1PowerThreshold = 8191;
+	pa.tx2PowerThreshold = 8191;
+	pa.tx1PeakThreshold = 255;
+	pa.tx2PeakThreshold = 255;
+	r = TALISE_setPaProtectionCfg(&talDevice, &pa);
+	delay_ms(10);
+	r |= TALISE_getTxSamplePower(&talDevice, TAL_TX1, &p);
+	cprintf("Tx1 JESD input power %u (32768 = 0 dBFS)%s\r\n", p, r ? " API ERROR" : "");
+}
+
 static void capture(uint32_t bytes, uint32_t src)
 {
 	uint32_t st = 0, t;
@@ -375,6 +394,8 @@ int main(void)
 			if (talise_up)
 				TALISE_setObsRxManualGain(&talDevice, TAL_ORX1, orx_gain);
 			cprintf("ORx1 gain index %u\r\n", orx_gain);
+		} else if (!strcmp(line, "txpwr")) {
+			tx_power();
 		} else if (!strcmp(line, "radio")) {
 			radio_on();
 		} else if (!strncmp(line, "cw ", 3)) {
