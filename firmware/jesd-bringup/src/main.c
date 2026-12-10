@@ -6,6 +6,7 @@
  * Sequence after ADI no-OS projects/adrv9009/src/app/app_talise.c talise_setup().
  */
 #include <string.h>
+#include "xil_cache.h"
 #include <stdlib.h>
 #include "board.h"
 #include "spi.h"
@@ -229,6 +230,53 @@ static void tx_power(void)
 	cprintf("Tx1 JESD input power %u (32768 = 0 dBFS)%s\r\n", p, r ? " API ERROR" : "");
 }
 
+/*
+ * Digital Tx -> ORx alignment: DDR3 playback of a marker (ORX.SRC = 2, Tx digital loopback) with
+ * capture armed in the same cycle, TX.INTERP = ORX.DECIM = log2. The marker index in the capture
+ * (after the dump) is the residual Tx/ORx timestamp offset in host samples.
+ */
+#define DP_TX_BASE     (REG_WINDOW + 0x3000u)
+#define WAVE_OFF       0x00100000u
+#define WAVE_SAMPS     4096u
+static void align_test(uint32_t log2, uint32_t cap_bytes)
+{
+	volatile uint32_t *w = (volatile uint32_t *)(0x84000000u + WAVE_OFF);
+	uint32_t st = 0, t;
+	for (t = 0; t < WAVE_SAMPS; t++)
+		w[t] = 0;
+	/* marker: a 16-sample complex burst at host samples 64..79 (I = +12000, Q = -12000 alternating sign) */
+	for (t = 64; t < 80; t++)
+		w[t] = ((uint32_t)(uint16_t)(int16_t)((t & 1) ? 12000 : -12000) << 16) |
+		       (uint16_t)(int16_t)((t & 1) ? -12000 : 12000);
+	Xil_DCacheFlushRange((UINTPTR)w, WAVE_SAMPS * 4);
+	reg_wr(DP_BURST_BASE + 0x04, 2);
+	reg_wr(DP_BURST_BASE + 0x04, 0);
+	reg_wr(DP_TX_BASE + 0x08, 1);        /* Tx1 only */
+	reg_wr(DP_TX_BASE + 0x30, log2);
+	reg_wr(DP_ORX_BASE + 0x08, 1);
+	reg_wr(DP_ORX_BASE + 0x30, 2);       /* digital Tx loopback */
+	reg_wr(DP_ORX_BASE + 0x34, log2);
+	reg_wr(DP_BURST_BASE + 0x0C, WAVE_OFF);
+	reg_wr(DP_BURST_BASE + 0x10, WAVE_SAMPS * 4);
+	reg_wr(DP_BURST_BASE + 0x14, 1);
+	reg_wr(DP_BURST_BASE + 0x18, 0);
+	reg_wr(DP_BURST_BASE + 0x1C, cap_bytes & ~63u);
+	reg_wr(DP_BURST_BASE + 0x08, 0x7);   /* play + capture, immediate */
+	reg_wr(DP_BURST_BASE + 0x04, 1);
+	reg_wr(DP_BURST_BASE + 0x04, 0);
+	for (t = 0; t < 1000; t++) {
+		st = reg_rd(DP_BURST_BASE + 0x28);
+		if (st & 0x4)
+			break;
+		delay_ms(1);
+	}
+	cprintf("ALIGN log2 %u: %s, status 0x%03x, errors %u (marker written at host sample 64)\r\n", (unsigned)log2,
+		(st & 4) ? "DONE" : "TIMEOUT", (unsigned)st, (unsigned)reg_rd(DP_BURST_BASE + 0x2C));
+	reg_wr(DP_TX_BASE + 0x30, 0);
+	reg_wr(DP_ORX_BASE + 0x34, 0);
+	reg_wr(DP_ORX_BASE + 0x30, 0);
+}
+
 static void capture(uint32_t bytes, uint32_t src)
 {
 	uint32_t st = 0, t;
@@ -394,6 +442,8 @@ int main(void)
 			if (talise_up)
 				TALISE_setObsRxManualGain(&talDevice, TAL_ORX1, orx_gain);
 			cprintf("ORx1 gain index %u\r\n", orx_gain);
+		} else if (!strncmp(line, "align ", 6)) {
+			align_test(strtoul(line + 6, NULL, 10), 65536);
 		} else if (!strcmp(line, "txpwr")) {
 			tx_power();
 		} else if (!strcmp(line, "radio")) {
