@@ -30,6 +30,36 @@ static char msg[96];
 enum { ST_UNTESTED = -1, ST_FAIL = 0, ST_OK = 1 };
 static int st_clk = ST_UNTESTED, st_ad9378 = ST_UNTESTED, have_lcd;
 
+/* Mirror of the LCD on the console: read the text back from the LCD block, so what is printed
+ * is what the hardware drives onto the panel. */
+static void lcd_print(void)
+{
+	char t[33];
+	lcd_read(t);
+	cprintf("  LCD +----------------+\r\n");
+	cprintf("      |%.16s|\r\n", t);
+	cprintf("      |%.16s|\r\n", t + 16);
+	cprintf("      +----------------+\r\n");
+}
+
+/* print the mirror when the panel text changed (always when idle == 0, the end of a self-test);
+ * idle = 1: the console prompt is on screen and is reprinted */
+static void lcd_mirror(int idle)
+{
+	static char last[33];
+	char t[33];
+	if (!have_lcd)
+		return;
+	lcd_read(t);
+	if (idle && !memcmp(t, last, 33))
+		return;
+	memcpy(last, t, 33);
+	cprintf(idle ? "\r\n" : "");
+	lcd_print();
+	if (idle)
+		cprintf("bringup> ");
+}
+
 static void lcd_status(int read_pll)
 {
 	static uint32_t rb;
@@ -364,6 +394,7 @@ out:
 		results_warn(), results_fail() ? "FAIL" : "PASS");
 	leds_set(LED_PASS, results_fail() == 0);
 	lcd_status(1);
+	lcd_mirror(0);
 }
 
 /* ------------------------------------------------------------------ console */
@@ -389,7 +420,7 @@ static void help(void)
 	"  i2c                   scan all PCA9548 channels\r\n"
 	"  fru                   read FMC FRU EEPROM\r\n"
 	"  si5324                Si5324 identity / status\r\n"
-	"  lcd                   re-initialise the 16x2 LCD and redraw the status\r\n");
+	"  lcd [init]            show the 16x2 LCD text (mirror); init = re-initialise the panel\r\n");
 }
 
 static int parse_dev(const char *s)
@@ -549,11 +580,15 @@ static void cmd(char *line)
 		si5324_check();
 	} else if (!strcmp(argv[0], "lcd")) {
 		have_lcd = lcd_present() == 0;
-		cprintf("  LCD block %s\r\n", have_lcd ? "found" : "not found");
-		if (have_lcd) {
+		if (!have_lcd) {
+			cprintf("  LCD block not found at 0x%08x\r\n", (unsigned)LCD_BASE);
+			return;
+		}
+		if (argv[1] && !strcmp(argv[1], "init")) {
 			lcd_reinit();
 			lcd_status(1);
 		}
+		lcd_print();
 	} else {
 		cprintf("  unknown command, type help\r\n");
 	}
@@ -587,6 +622,7 @@ int main(void)
 				leds_set(LED_ALIVE, on);
 				last = now;
 				lcd_status(1);   /* live AD9528 PLL state */
+				lcd_mirror(1);   /* console copy when the text changed */
 			}
 		}
 		uart_getline(line, sizeof(line));

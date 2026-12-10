@@ -130,8 +130,8 @@ int main(void)
 	{
 		char c1[] = "freq", c2[] = "r adrv 0x4", c3[] = "dump clk 0x3 4", c4[] = "pin 26 1",
 		     c5[] = "pins", c6[] = "clk 122.88 480", c7[] = "sysref pulse 8", c8[] = "i2c", c9[] = "help",
-		     c10[] = "gate 100", c11[] = "info", c12[] = "w clk 0x00F 1", c13[] = "bogus", c14[] = "lcd";
-		char *cmds[] = {c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14};
+		     c10[] = "gate 100", c11[] = "info", c12[] = "w clk 0x00F 1", c13[] = "bogus", c14[] = "lcd", c15[] = "lcd init";
+		char *cmds[] = {c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15};
 		unsigned i;
 		for (i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
 			printf("bringup> %s\n", cmds[i]);

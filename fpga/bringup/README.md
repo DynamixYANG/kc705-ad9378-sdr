@@ -46,6 +46,16 @@ LED7 = GBTCLK1 有时钟（硬件分频参考时钟闪烁，不依赖 MicroBlaze
 9378 OK   F0 W1      第 2 行：AD9378 SPI 校验 OK/FAIL，以及自检失败数 F、警告数 W
 ```
 
+LCD 内容同时镜像到串口：每次自检结束打印一次，空闲时内容一变就再打印；`lcd` 命令随时显示，
+打印的是从 FPGA 里读回的字符，和面板上一致：
+
+```
+  LCD +----------------+
+      |9528 P1:-- P2:LK|
+      |9378 OK   F0 W1 |
+      +----------------+
+```
+
 上电后、固件运行前，LCD 显示 `KC705 bring-up`（由 FPGA 自己写，能看到这行就说明比特流已加载）。
 LCD 驱动核心是 `fpga/rtl/common/lcd1602.v`，输入是 32 个字符的总线，主设计可以直接用硬件状态
 （例如 JESD 链路状态）驱动它，不需要处理器。
@@ -103,7 +113,7 @@ pins                  显示控制线和 JESD SYNC 电平
 pin <bit> 0|1|z       单独驱动或释放 gpio_fmc 的某一位（位定义见 rtl/system_top.v）
 sync 0|1              驱动 JESD SYNCINB0/1
 i2c / fru / si5324    I2C 扫描 / 读子卡 FRU / Si5324 状态
-lcd                   重新初始化 LCD 并刷新状态（LCD 插拔后用）
+lcd [init]            在串口显示 LCD 内容；init = 重新初始化 LCD（插拔后用）
 ```
 
 频率计通道：0 GBTCLK1（AD9528 FPGA_REF_CLK）、1 GBTCLK0、2 FMC SYSREF、3 Si5324、4 Si570、

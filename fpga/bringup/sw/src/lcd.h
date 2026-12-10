@@ -8,5 +8,7 @@ int lcd_present(void);
 void lcd_line(int line, const char *text);
 /* re-run the panel initialisation (after the panel was replugged) */
 void lcd_reinit(void);
+/* read back the 32 characters the hardware is showing; out gets 33 bytes (NUL-terminated) */
+void lcd_read(char *out);
 
 #endif

@@ -25,6 +25,19 @@ void lcd_line(int line, const char *text)
 		       (uint32_t)(uint8_t)c[4 * i + 2] << 16 | (uint32_t)(uint8_t)c[4 * i + 3] << 24);
 }
 
+void lcd_read(char *out)
+{
+	int k, i;
+	for (k = 0; k < 8; k++) {
+		uint32_t v = reg_rd(LCD_BASE + LCD_TEXT(k));
+		for (i = 0; i < 4; i++) {
+			char c = (char)(v >> (8 * i));
+			out[4 * k + i] = (c >= 0x20 && c < 0x7F) ? c : '?';
+		}
+	}
+	out[32] = '\0';
+}
+
 void lcd_reinit(void)
 {
 	reg_wr(LCD_BASE + LCD_CTRL, 1);
