@@ -64,7 +64,7 @@ LCD 驱动核心是 `fpga/rtl/common/lcd1602.v`，输入是 32 个字符的总�
 
 ```bash
 cd fpga/bringup
-vivado -mode batch -source scripts/build.tcl -tclargs -jobs 8   # 约 10~15 分钟
+vivado -mode batch -source scripts/build.tcl                    # 默认 8 线程，约 10~15 分钟；-tclargs -jobs N 可改
 source <Vitis 安装目录>/settings64.sh                           # 需要 XILINX_VITIS 和 mb-gcc
 xsct scripts/vitis.tcl                                          # 编译 MicroBlaze 固件
 ```

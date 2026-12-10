@@ -1,7 +1,7 @@
 ###############################################################################
 ## Build the KC705 bring-up bitstream and hardware platform (.xsa).
 ##
-##   cd fpga/bringup && vivado -mode batch -source scripts/build.tcl [-tclargs -jobs 8]
+##   cd fpga/bringup && vivado -mode batch -source scripts/build.tcl [-tclargs -jobs N]   (default 8)
 ##
 ## Output: build/kc705_bringup.bit, build/kc705_bringup.xsa, build/kc705_bringup.mmi
 ## Tested target: Vivado 2023.2 (same version as ADI hdl_2023_r2). Other versions may work.
@@ -11,8 +11,10 @@ set script_dir [file dirname [file normalize [info script]]]
 set root  [file normalize "$script_dir/.."]
 set build "$root/build"
 set part  xc7k325tffg900-2
-set jobs  4
+set jobs  8
 foreach {k v} $argv { if {$k eq "-jobs"} { set jobs $v } }
+# threads inside each run (Vivado caps this at 8 on Linux)
+set_param general.maxThreads [expr {$jobs < 8 ? $jobs : 8}]
 
 if {[version -short] ne "2023.2"} {
   puts "WARNING: written for Vivado 2023.2, running [version -short]"
