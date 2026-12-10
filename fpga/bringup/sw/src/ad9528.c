@@ -48,7 +48,7 @@
 #define SR_TRIGGER_LEVEL_HIGH     0
 #define SR_TRIGGER_EDGE_RISING    2
 
-/* outputs used on ADRV9009-W style cards */
+/* outputs used on ADRV9009-W style cards (incl. AD9378-2CE01B) */
 #define OUT_FPGA_REF_CLK   1
 #define OUT_FPGA_SYSREF    3
 #define OUT_DEV_SYSREF     12

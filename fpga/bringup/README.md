@@ -12,7 +12,7 @@
 
 | 项目 | 假设 | 不符时改哪里 |
 |---|---|---|
-| 子卡引脚 | 与 ADI ADRV9009-W/PCBZ 的 FMC 定义一致：AD9528 时钟芯片，SPI CS0 = AD9378，CS1 = AD9528 | `constr/fmc_ad9378.xdc`（只改这一个文件） |
+| 子卡引脚 | AD9378-2CE01B 子卡：与 ADI ADRV9009-W/PCBZ 基本一致（AD9528 时钟芯片，SPI CS0 = AD9378，CS1 = AD9528），但 TEST、GPIO_13/14/16/17/18 共 6 根不同，已按子卡原理图修正 | `constr/fmc_ad9378.xdc`（只改这一个文件） |
 | 插座 | KC705 的 FMC HPC（J22） | 同上 |
 | VADJ | 2.5 V（KC705 出厂默认） | 板上 VADJ 设置 |
 | AD9528 | VCXO 122.88 MHz，OUT13 = AD9378 DEV_CLK，OUT1 = FPGA_REF_CLK（GBTCLK1），OUT12/OUT3 = SYSREF | `sw/src/ad9528.c` |

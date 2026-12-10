@@ -1,10 +1,12 @@
 ###############################################################################
 ## KC705 FMC HPC (J22) <-> AD9378 card, bring-up image.
 ##
-## Pinout assumption: the card follows the ADI ADRV9009-W/PCBZ FMC pinout (AD9528 clock chip,
-## SPI CS0 = transceiver, CS1 = AD9528). FMC pin -> net mapping taken from ADI hdl_2023_r2
-## projects/adrv9009/zc706/system_top.v, translated to KC705 package pins with
-## projects/common/kc705/kc705_fmc_hpc.txt. If your card differs, edit only this file.
+## Pinout: AD9378-2CE01B customer card (connector P801), same as the main design's
+## fpga/projects/kc705_ad9378/fmc_constr.xdc. It follows the ADI ADRV9009-W/PCBZ FMC pinout
+## (AD9528 clock chip, SPI CS0 = transceiver, CS1 = AD9528) except six signals:
+## TEST (D11), GPIO_18 (D12), GPIO_14 (G30), GPIO_13 (G31), GPIO_17 (G2), GPIO_16 (G3).
+## FMC pin -> KC705 package pin via ADI projects/common/kc705/kc705_fmc_hpc.txt.
+## If your card differs, edit only this file.
 ##
 ## KC705 VADJ must be 2.5 V (factory default), LA banks 16/17 run at VADJ.
 ###############################################################################
@@ -50,15 +52,15 @@ set_property -dict {PACKAGE_PIN G18 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio
 set_property -dict {PACKAGE_PIN F18 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[10]}] ;## H23 LA19_N
 set_property -dict {PACKAGE_PIN E19 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[11]}] ;## G21 LA20_P
 set_property -dict {PACKAGE_PIN D19 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[12]}] ;## G22 LA20_N
-set_property -dict {PACKAGE_PIN B29 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[13]}] ;## G16 LA12_N
-set_property -dict {PACKAGE_PIN C29 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[14]}] ;## G15 LA12_P
+set_property -dict {PACKAGE_PIN B17 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[13]}] ;## G31 LA29_N      (ADRV9009-W: G16 LA12_N)
+set_property -dict {PACKAGE_PIN C17 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[14]}] ;## G30 LA29_P      (ADRV9009-W: G15 LA12_P)
 set_property -dict {PACKAGE_PIN C20 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[15]}] ;## G24 LA22_P
-set_property -dict {PACKAGE_PIN G30 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[16]}] ;## C11 LA06_N
-set_property -dict {PACKAGE_PIN H30 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[17]}] ;## C10 LA06_P
-set_property -dict {PACKAGE_PIN F27 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[18]}] ;## H17 LA11_N
+set_property -dict {PACKAGE_PIN D18 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[16]}] ;## G3  CLK1_M2C_N  (ADRV9009-W: C11 LA06_N)
+set_property -dict {PACKAGE_PIN D17 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[17]}] ;## G2  CLK1_M2C_P  (ADRV9009-W: C10 LA06_P)
+set_property -dict {PACKAGE_PIN F30 IOSTANDARD LVCMOS25} [get_ports {ad9378_gpio[18]}] ;## D12 LA05_N      (ADRV9009-W: H17 LA11_N)
 set_property -dict {PACKAGE_PIN F28 IOSTANDARD LVCMOS25} [get_ports ad9378_gpint]       ;## H11 LA04_N  GP_INTERRUPT
 set_property -dict {PACKAGE_PIN G28 IOSTANDARD LVCMOS25} [get_ports ad9378_reset_b]     ;## H10 LA04_P  RESETB
-set_property -dict {PACKAGE_PIN G27 IOSTANDARD LVCMOS25} [get_ports ad9378_test]        ;## H16 LA11_P  TEST
+set_property -dict {PACKAGE_PIN G29 IOSTANDARD LVCMOS25} [get_ports ad9378_test]        ;## D11 LA05_P  TEST (1k pull-down on card; ADRV9009-W: H16 LA11_P)
 set_property -dict {PACKAGE_PIN A28 IOSTANDARD LVCMOS25} [get_ports ad9378_rx2_enable]  ;## C19 LA14_N
 set_property -dict {PACKAGE_PIN A26 IOSTANDARD LVCMOS25} [get_ports ad9378_rx1_enable]  ;## D18 LA13_N
 set_property -dict {PACKAGE_PIN B28 IOSTANDARD LVCMOS25} [get_ports ad9378_tx2_enable]  ;## C18 LA14_P
