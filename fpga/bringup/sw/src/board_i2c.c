@@ -127,12 +127,15 @@ int si5324_check(void)
 		cprintf("    Si5324 @0x68 does not answer\r\n");
 		return -1;
 	}
-	partnum = ((unsigned)id[0] << 4) | (id[1] >> 4);
-	cprintf("    Si5324 part number 0x%03x (expect 0x182), revision %u\r\n", partnum, id[1] & 0xF);
+	/* reg134:reg135 read 0x01 0x82 on a real KC705: a 16-bit device ID, not the
+	 * PARTNUM[11:0]/REVID[3:0] split some Si53xx documents describe */
+	partnum = ((unsigned)id[0] << 8) | id[1];
+	cprintf("    Si5324 device ID 0x%04x (reg134 0x%02x, reg135 0x%02x, expect 0x0182)\r\n",
+		partnum, id[0], id[1]);
 	if (iic_read_reg(0x68, 128, 1, st, 3) == 0)
 		cprintf("    Si5324 reg128 CK_ACTV 0x%02x, reg129 LOS 0x%02x, reg130 LOL 0x%02x "
 			"(unconfigured after power-up, LOL expected)\r\n", st[0], st[1], st[2]);
-	return partnum == 0x182 ? 0 : -2;
+	return partnum == 0x0182 ? 0 : -2;
 }
 
 int si570_present(void)

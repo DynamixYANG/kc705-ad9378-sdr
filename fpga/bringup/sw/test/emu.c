@@ -254,8 +254,8 @@ unsigned XIic_Recv(UINTPTR b, u8 a, u8 *buf, unsigned n, u8 opt)
 		if (a == 0x50) buf[i] = eeprom[(eeprom_ptr++) & 0xFF];
 		else if (a == 0x68) {
 			uint8_t v = 0;
-			if (si_ptr == 134) v = 0x18;
-			if (si_ptr == 135) v = 0x20;
+			if (si_ptr == 134) v = 0x01;	/* as read on a real KC705 */
+			if (si_ptr == 135) v = 0x82;
 			if (si_ptr == 130) v = 0x01;
 			buf[i] = v; si_ptr++;
 		} else buf[i] = 0;

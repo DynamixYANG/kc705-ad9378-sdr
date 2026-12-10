@@ -7,7 +7,7 @@
 void i2c_scan(void);
 /* find the FMC HPC FRU EEPROM, read it and print the IPMI FRU board info. 0 = valid FRU found */
 int fmc_fru_read(int verbose);
-/* Si5324: read part number (expect 0x182) and LOS/LOL status. 0 = part number ok */
+/* Si5324: read device ID (reg134:reg135, expect 0x0182) and LOS/LOL status. 0 = ID ok */
 int si5324_check(void);
 int si570_present(void);
 
