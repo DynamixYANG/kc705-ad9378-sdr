@@ -1,0 +1,301 @@
+/*
+ * KC705 + AD9378-2: JESD204B link bring-up.
+ * AD9528 (VCXO free-running, PLL2 only) -> Talise init (ADI Talise API, AD9378-2 Tx ARM image,
+ * Tx + ORx profile at 491.52 MSPS, both links 9.8304 Gb/s) -> FPGA transceivers and JESD cores ->
+ * link enable with SYSREF -> status on the UART console and the KC705 LCD.
+ * Sequence after ADI no-OS projects/adrv9009/src/app/app_talise.c talise_setup().
+ */
+#include <string.h>
+#include <stdlib.h>
+#include "board.h"
+#include "spi.h"
+#include "ad9528.h"
+#include "jesd.h"
+#include "lcd.h"
+#include "adi_hal.h"
+#include "talise.h"
+#include "talise_jesd204.h"
+#include "talise_arm.h"
+#include "talise_radioctrl.h"
+#include "talise_cals.h"
+#include "talise_error.h"
+#include "talise_reg_addr_macros.h"
+#include "talise_config.h"
+
+extern uint8_t armBinary[];
+extern const uint32_t armBinary_size;
+extern uint8_t streamBinary[];
+extern int hal_log_spi;
+
+static int hal_dummy;
+static int talise_up;          /* 1 once TALISE_initialize ran */
+static uint64_t rf_lo_hz = 2400000000ull;
+
+/* FPGA link parameters; must match talInit.jesd204Settings and ad9378_bd.tcl */
+static const struct jesd_link_cfg tx_cfg  = { .lanes = 4, .F = 2, .K = 32, .M = 4, .N = 14, .NP = 16,
+					      .CS = 2, .HD = 1, .subclass = 1, .scramble = 1 };
+static const struct jesd_link_cfg orx_cfg = { .lanes = 2, .F = 2, .K = 32, .M = 2, .N = 16, .NP = 16,
+					      .CS = 0, .HD = 1, .subclass = 1, .scramble = 1 };
+
+#define CHECK(call) do { uint32_t _a = (call); if (_a != TALACT_NO_ACTION) { \
+	cprintf("  [FAIL] %s -> recovery action %u\r\n", #call, (unsigned)_a); goto fail; } } while (0)
+
+static void status(int verbose);
+
+static const char *defr_bits(uint16_t s)
+{
+	/* TALISE_readDeframerStatus: [7] valid checksum, [6] EOF/EOMF, [5] FS lost, [4] CGS/ILAS? see UG */
+	(void)s;
+	return "";
+}
+
+static int clocks_up(void)
+{
+	uint32_t id;
+	struct ad9528_cfg cc = { .dev_clk_hz = 245760000u, .sysref_hz = 960000u };
+	cprintf("[1] AD9528: VCXO 122.88 MHz free-running (no REFA), PLL2 -> 245.76 MHz, SYSREF 960 kHz\r\n");
+	if (ad9528_reset_and_id(&id)) {
+		cprintf("  [FAIL] AD9528 chip ID 0x%08x\r\n", (unsigned)id);
+		return -1;
+	}
+	if (ad9528_setup(&cc)) {
+		cprintf("  [FAIL] AD9528 PLL2 did not lock\r\n");
+		ad9528_print_status();
+		return -1;
+	}
+	ad9528_sysref_stop();
+	ad9528_print_status();
+
+	cprintf("[2] FPGA device clock (axi_clkgen), transceivers\r\n");
+	if (clkgen_enable()) {
+		cprintf("  [FAIL] axi_clkgen MMCM not locked (no FMC GBTCLK1 / ref_clk?)\r\n");
+		return -1;
+	}
+	cprintf("    axi_clkgen: MMCM locked\r\n");
+	if (xcvr_reset(TX_XCVR_BASE, "tx_xcvr (QPLL)") || xcvr_reset(ORX_XCVR_BASE, "orx_xcvr"))
+		return -1;
+	tpl_enable();
+	if (jesd_tx_setup(&tx_cfg) || jesd_rx_setup(ORX_JESD_BASE, &orx_cfg))
+		return -1;
+	return 0;
+}
+
+static int talise_bringup(void)
+{
+	uint8_t pll = 0, mcs = 0, err = 0, rev = 0, framer = 0;
+	uint16_t deframer = 0;
+	uint32_t api[4];
+	taliseArmVersionInfo_t arm;
+	uint32_t initCalMask = TAL_TX_BB_FILTER | TAL_ADC_TUNER | TAL_TIA_3DB_CORNER | TAL_DC_OFFSET |
+			       TAL_FLASH_CAL | TAL_PATH_DELAY | TAL_TX_LO_LEAKAGE_INTERNAL | TAL_TX_QEC_INIT |
+			       TAL_LOOPBACK_RX_LO_DELAY | TAL_LOOPBACK_RX_RX_QEC_INIT | TAL_ORX_QEC_INIT |
+			       TAL_TX_DAC | TAL_ADC_STITCHING;
+
+	talDevice.devHalInfo = &hal_dummy;
+	cprintf("[3] AD9378: reset, TALISE_initialize (Tx 491.52 MSPS L=4, ORx1 491.52 MSPS L=2)\r\n");
+	CHECK(TALISE_openHw(&talDevice));
+	CHECK(TALISE_resetDevice(&talDevice));
+	CHECK(TALISE_initialize(&talDevice, &talInit));
+	talise_up = 1;
+	CHECK(TALISE_getPllsLockStatus(&talDevice, &pll));
+	cprintf("    CLKPLL %s\r\n", (pll & 1) ? "locked" : "NOT LOCKED");
+	if (!(pll & 1))
+		goto fail;
+
+	cprintf("[4] multi-chip sync (SYSREF pulses)\r\n");
+	CHECK(TALISE_enableMultichipSync(&talDevice, 1, &mcs));
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_PULSE);
+	delay_ms(1);
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_PULSE);
+	TALISE_enableMultichipSync(&talDevice, 0, &mcs);
+	cprintf("    MCS status 0x%02x (%s)\r\n", mcs, ((mcs & 0x0B) == 0x0B) ? "ok" : "INCOMPLETE");
+
+	cprintf("[5] ARM: stream + firmware (%u bytes), checksum\r\n", (unsigned)armBinary_size);
+	CHECK(TALISE_initArm(&talDevice, &talInit));
+	CHECK(TALISE_loadStreamFromBinary(&talDevice, &streamBinary[0]));
+	CHECK(TALISE_loadArmFromBinary(&talDevice, &armBinary[0], armBinary_size));
+	CHECK(TALISE_verifyArmChecksum(&talDevice));
+	TALISE_getDeviceRev(&talDevice, &rev);
+	TALISE_getArmVersion_v2(&talDevice, &arm);
+	TALISE_getApiVersion(&talDevice, &api[0], &api[1], &api[2], &api[3]);
+	cprintf("    silicon rev 0x%02x, ARM firmware %u.%u.%u, API %u.%u.%u.%u\r\n", rev, arm.majorVer,
+		arm.minorVer, arm.rcVer, (unsigned)api[0], (unsigned)api[1], (unsigned)api[2], (unsigned)api[3]);
+
+	cprintf("[6] RF PLL %u MHz, init calibrations\r\n", (unsigned)(rf_lo_hz / 1000000u));
+	CHECK(TALISE_setRfPllFrequency(&talDevice, TAL_RF_PLL, rf_lo_hz));
+	delay_ms(200);
+	TALISE_getPllsLockStatus(&talDevice, &pll);
+	cprintf("    PLLs: CLK %s, RF %s, AUX %s\r\n", (pll & 1) ? "locked" : "UNLOCKED",
+		(pll & 2) ? "locked" : "UNLOCKED", (pll & 4) ? "locked" : "UNLOCKED");
+	if ((pll & 0x07) != 0x07)
+		goto fail;
+	CHECK(TALISE_runInitCals(&talDevice, initCalMask));
+	CHECK(TALISE_waitInitCals(&talDevice, 20000, &err));
+	if (err) {
+		cprintf("  [WARN] init calibrations reported an error (flag %u); continuing to the link\r\n", err);
+	} else {
+		cprintf("    init calibrations done\r\n");
+	}
+
+	cprintf("[7] JESD links: framer B (ORx), deframer A (Tx), SYSREF\r\n");
+	CHECK(TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 0));
+	CHECK(TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 1));
+	CHECK(TALISE_enableSysrefToFramer(&talDevice, TAL_FRAMER_B, 1));
+	CHECK(TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 0));
+	CHECK(TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 1));
+	CHECK(TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 1));
+
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_ON);
+	jesd_enable(ORX_JESD_BASE, 1);
+	jesd_enable(TX_JESD_BASE, 1);
+	{
+		/* as no-OS: toggle the deserializer PHY enable after the FPGA Tx link starts */
+		uint8_t phy;
+		ADIHAL_spiReadByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, &phy);
+		ADIHAL_spiWriteByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, phy & ~0x80);
+		ADIHAL_spiWriteByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, phy);
+	}
+	delay_ms(10);
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_OFF);
+	delay_ms(100);
+
+	TALISE_readDeframerStatus(&talDevice, TAL_DEFRAMER_A, &deframer);
+	TALISE_readFramerStatus(&talDevice, TAL_FRAMER_B, &framer);
+	cprintf("    AD9378 deframer A status 0x%04x (expect 0x86 in bits 7:0 with mask 0xF7)%s\r\n", deframer,
+		defr_bits(deframer));
+	cprintf("    AD9378 framer B status 0x%02x (expect 0x05 in bits 2:0)\r\n", framer);
+	return 0;
+fail:
+	return -1;
+}
+
+static void lcd_status(void)
+{
+	char l1[17], l2[17];
+	uint32_t tx = jesd_link_state(TX_JESD_BASE), rx = jesd_link_state(ORX_JESD_BASE);
+	static const char *ts[] = { "WAIT", "CGS ", "ILAS", "DATA" };
+	static const char *rs[] = { "RST ", "PHY ", "CGS ", "DATA" };
+	snprintf(l1, sizeof l1, "TX %s SYNC%c", ts[tx & 3], (tx & 0x10) ? '1' : '0');
+	snprintf(l2, sizeof l2, "ORX %s", rs[rx & 3]);
+	lcd_print(l1, l2);
+}
+
+static void status(int verbose)
+{
+	uint8_t framer = 0;
+	uint16_t deframer = 0;
+	cprintf("JESD204B link status\r\n");
+	jesd_tx_print();
+	jesd_rx_print(ORX_JESD_BASE, "ORx link");
+	if (talise_up && verbose) {
+		TALISE_readDeframerStatus(&talDevice, TAL_DEFRAMER_A, &deframer);
+		TALISE_readFramerStatus(&talDevice, TAL_FRAMER_B, &framer);
+		cprintf("    AD9378 deframer A 0x%04x, framer B 0x%02x\r\n", deframer, framer);
+	}
+	ad9528_print_status();
+	lcd_status();
+}
+
+static void verdict(void)
+{
+	uint32_t tx = jesd_link_state(TX_JESD_BASE), rx = jesd_link_state(ORX_JESD_BASE);
+	int tx_ok = (tx & 3) == 3 && (tx & 0x10), rx_ok = (rx & 3) == 3;
+	cprintf("\r\n===== Tx link %s, ORx link %s =====\r\n", tx_ok ? "DATA (up)" : "DOWN",
+		rx_ok ? "DATA (up)" : "DOWN");
+}
+
+static int bringup(void)
+{
+	int ret = clocks_up();
+	if (!ret)
+		ret = talise_bringup();
+	status(1);
+	verdict();
+	return ret;
+}
+
+static void help(void)
+{
+	cprintf("commands:\r\n"
+		"  s | status    link status (FPGA cores, AD9378 framer/deframer, AD9528)\r\n"
+		"  init          redo the whole bring-up\r\n"
+		"  relink        disable and re-enable both links with SYSREF\r\n"
+		"  lo <MHz>      RF PLL frequency used by the next init (now %u MHz)\r\n"
+		"  spilog 0|1    print every AD9378 SPI access\r\n"
+		"  r <addr>      AD9378 register read (hex)\r\n"
+		"  w <addr> <v>  AD9378 register write (hex)\r\n", (unsigned)(rf_lo_hz / 1000000u));
+}
+
+static void relink(void)
+{
+	jesd_enable(TX_JESD_BASE, 0);
+	jesd_enable(ORX_JESD_BASE, 0);
+	TALISE_enableSysrefToFramer(&talDevice, TAL_FRAMER_B, 0);
+	TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 0);
+	TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 1);
+	TALISE_enableSysrefToFramer(&talDevice, TAL_FRAMER_B, 1);
+	TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 0);
+	TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 0);
+	TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 1);
+	TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 1);
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_ON);
+	jesd_enable(ORX_JESD_BASE, 1);
+	jesd_enable(TX_JESD_BASE, 1);
+	delay_ms(10);
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_OFF);
+	delay_ms(100);
+	status(1);
+	verdict();
+}
+
+int main(void)
+{
+	char line[64];
+	uint32_t last = 0;
+
+	board_init();
+	spi_init();
+	lcd_init();
+	lcd_print("KC705 AD9378", "JESD bring-up...");
+	cprintf("\r\n===== KC705 + AD9378-2 JESD204B link bring-up =====\r\n");
+	bringup();
+	help();
+
+	for (;;) {
+		cprintf("jesd> ");
+		fflush(stdout);
+		while (reg_rd(UART_BASE + UART_STAT) & UART_STAT_RX_VALID ? 0 : 1) {
+			if ((uint32_t)(ticks() - last) > 500u * 1000u * TICKS_PER_US) {   /* LCD refresh 0.5 s */
+				last = ticks();
+				lcd_status();
+			}
+		}
+		uart_getline(line, sizeof line);
+		if (!strcmp(line, "s") || !strcmp(line, "status")) {
+			status(1);
+			verdict();
+		} else if (!strcmp(line, "init")) {
+			bringup();
+		} else if (!strcmp(line, "relink")) {
+			relink();
+		} else if (!strncmp(line, "lo ", 3)) {
+			rf_lo_hz = (uint64_t)strtoul(line + 3, NULL, 10) * 1000000ull;
+			cprintf("RF PLL for the next init: %u MHz\r\n", (unsigned)(rf_lo_hz / 1000000u));
+		} else if (!strncmp(line, "spilog ", 7)) {
+			hal_log_spi = line[7] == '1';
+		} else if (line[0] == 'r' && line[1] == ' ') {
+			uint8_t v = 0;
+			unsigned a = strtoul(line + 2, NULL, 16);
+			spi_reg_read(SPI_CS_AD9378, a, &v);
+			cprintf("0x%04x = 0x%02x\r\n", a, v);
+		} else if (line[0] == 'w' && line[1] == ' ') {
+			char *e;
+			unsigned a = strtoul(line + 2, &e, 16), v = strtoul(e, NULL, 16);
+			spi_reg_write(SPI_CS_AD9378, a, v);
+			cprintf("0x%04x <- 0x%02x\r\n", a, v);
+		} else if (line[0]) {
+			help();
+		}
+	}
+	return 0;
+}

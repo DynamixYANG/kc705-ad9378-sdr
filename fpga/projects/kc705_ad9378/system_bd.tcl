@@ -78,7 +78,7 @@ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:pcie_7x_mgt_rtl:1.0 
 
 ad_ip_instance xdma axi_xdma [list \
   mode_selection Advanced \
-  xlnx_ref_board KC705_REVC \
+  xlnx_ref_board KC705 \
   pl_link_cap_max_link_width X8 \
   pl_link_cap_max_link_speed 5.0_GT/s \
   ref_clk_freq 100_MHz \
@@ -92,8 +92,6 @@ ad_ip_instance xdma axi_xdma [list \
   axilite_master_scale Kilobytes \
   pciebar2axibar_axil_master 0x7C000000 \
   pf0_device_id 7038 \
-  pf0_class_code_base 11 \
-  pf0_sub_class_interface_menu Other_data_acquisition/signal_processing_controllers \
 ]
 ad_connect pcie_ref_clk axi_xdma/sys_clk
 ad_connect pcie_perst_n axi_xdma/sys_rst_n
@@ -119,6 +117,7 @@ create_bd_port -dir O sfp_tx_disable
 ad_ip_instance ten_gig_eth_pcs_pma sfp_pcs [list \
   base_kr BASE-R \
   SupportLevel 1 \
+  MDIO_Management false \
 ]
 ad_connect sfp_refclk_p sfp_pcs/refclk_p
 ad_connect sfp_refclk_n sfp_pcs/refclk_n
@@ -138,7 +137,7 @@ ad_ip_instance xlconstant sfp_cfg_vec [list CONST_WIDTH 536 CONST_VAL 0]
 ad_connect sfp_cfg_vec/dout sfp_pcs/configuration_vector
 ad_ip_instance xlconstant sfp_pmd_type [list CONST_WIDTH 3 CONST_VAL 5]   ;# 10GBASE-SR
 ad_connect sfp_pmd_type/dout sfp_pcs/pma_pmd_type
-connect_bd_intf_net [get_bd_intf_pins sfp_pcs/core_to_gt_drp] [get_bd_intf_pins sfp_pcs/gt_drp]
+connect_bd_intf_net [get_bd_intf_pins sfp_pcs/core_gt_drp_interface] [get_bd_intf_pins sfp_pcs/user_gt_drp_interface]
 ad_connect sfp_pcs/drp_req sfp_pcs/drp_gnt
 
 ad_connect eth_clk sfp_pcs/coreclk_out
@@ -164,8 +163,13 @@ ad_connect eth_clk axi_host_ic/aclk3
 ad_connect sys_cpu_resetn axi_host_ic/aresetn
 
 # S00: MicroBlaze, through one more port of the ADI CPU interconnect
+global sys_cpu_interconnect_index use_smartconnect
 set host_mi $sys_cpu_interconnect_index
 set_property CONFIG.NUM_MI [expr $host_mi + 1] [get_bd_cells axi_cpu_interconnect]
+if {$use_smartconnect == 0} {
+  ad_connect sys_cpu_clk axi_cpu_interconnect/M[format %02d $host_mi]_ACLK
+  ad_connect sys_cpu_resetn axi_cpu_interconnect/M[format %02d $host_mi]_ARESETN
+}
 ad_connect axi_cpu_interconnect/M[format %02d $host_mi]_AXI axi_host_ic/S00_AXI
 incr sys_cpu_interconnect_index
 # S01: PCIe BAR, S02: UDP control port

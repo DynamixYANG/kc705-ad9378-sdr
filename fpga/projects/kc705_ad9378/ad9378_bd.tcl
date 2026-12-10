@@ -93,6 +93,10 @@ for {set i 0} {$i < $ORX_NUM_LANES} {incr i} {
   ad_xcvrpll rx_ref_clk_0 util_ad9378_xcvr/cpll_ref_clk_$i
   ad_xcvrpll axi_ad9378_orx_xcvr/up_pll_rst util_ad9378_xcvr/up_cpll_rst_$i
 }
+# channels 2/3 carry Tx only (QPLL); their CPLL reference pins still need a clock
+for {set i $ORX_NUM_LANES} {$i < $NUM_LANES} {incr i} {
+  ad_connect rx_ref_clk_0 util_ad9378_xcvr/cpll_ref_clk_$i
+}
 
 # ---------------------------------------------------------------- transport layers <-> data-path core
 ad_connect ad9378_device_clk tx_ad9378_tpl_core/link_clk
