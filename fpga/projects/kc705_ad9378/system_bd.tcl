@@ -176,16 +176,18 @@ incr sys_cpu_interconnect_index
 ad_connect axi_xdma/M_AXI_LITE axi_host_ic/S01_AXI
 ad_connect dp_core/m_axil axi_host_ic/S02_AXI
 
-# slaves: {cell offset range}, offsets from docs/regmap/regmap.yaml (ADI block at +0x10000)
+# slaves: {cell offset range}, offsets from docs/regmap/regmap.yaml (ADI block at +0x10000).
+# Each ADI core decodes its full AXI address width (axi_jesd204 14 bits, TPL 13 bits), so its window
+# must be that size and aligned to it; a 4 KB window at 0x12000 made the JESD cores read back 0.
 set host_window_base 0x7C000000
 set host_slaves [list \
   dp_core                 0x00000 0x10000 \
   axi_ad9378_tx_xcvr      0x10000 0x1000 \
   axi_ad9378_orx_xcvr     0x11000 0x1000 \
-  axi_ad9378_tx_jesd      0x12000 0x1000 \
-  axi_ad9378_orx_jesd     0x13000 0x1000 \
-  tx_ad9378_tpl_core      0x14000 0x1000 \
-  rx_ad9378_orx_tpl_core  0x15000 0x1000 \
+  tx_ad9378_tpl_core      0x12000 0x2000 \
+  axi_ad9378_tx_jesd      0x14000 0x4000 \
+  axi_ad9378_orx_jesd     0x18000 0x4000 \
+  rx_ad9378_orx_tpl_core  0x1C000 0x2000 \
 ]
 set mi 0
 foreach {cell off rng} $host_slaves {

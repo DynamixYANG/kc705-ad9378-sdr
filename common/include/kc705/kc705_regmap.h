@@ -301,20 +301,20 @@
 #define KC705_MBOX_BLOCK_ID 0x00008FFCu
 #define KC705_MBOX_BLOCK_ID_RESET 0x4D420001u
 
-/* ---- ADI: ADI IP cores, mapped for read-only debug by hosts; writes belong to kc705-cfgd. Each sub-window is 4 KB with the ADI core's own register layout (no BLOCK_ID convention). */
+/* ---- ADI: ADI IP cores, mapped for read-only debug by hosts; writes belong to kc705-cfgd. Each sub-window has the ADI core's own register layout (no BLOCK_ID convention). The JESD (16 KB) and TPL (8 KB) cores decode their whole AXI address, so each window is that size and aligned to it. */
 #define KC705_ADI_BASE 0x00010000u
 #define KC705_ADI_TX_XCVR 0x00010000u
 #define KC705_ADI_TX_XCVR_SIZE 0x1000u
 #define KC705_ADI_RX_XCVR 0x00011000u
 #define KC705_ADI_RX_XCVR_SIZE 0x1000u
-#define KC705_ADI_TX_JESD 0x00012000u
-#define KC705_ADI_TX_JESD_SIZE 0x1000u
-#define KC705_ADI_RX_JESD 0x00013000u
-#define KC705_ADI_RX_JESD_SIZE 0x1000u
-#define KC705_ADI_TX_TPL 0x00014000u
-#define KC705_ADI_TX_TPL_SIZE 0x1000u
-#define KC705_ADI_RX_TPL 0x00015000u
-#define KC705_ADI_RX_TPL_SIZE 0x1000u
+#define KC705_ADI_TX_TPL 0x00012000u
+#define KC705_ADI_TX_TPL_SIZE 0x2000u
+#define KC705_ADI_TX_JESD 0x00014000u
+#define KC705_ADI_TX_JESD_SIZE 0x4000u
+#define KC705_ADI_RX_JESD 0x00018000u
+#define KC705_ADI_RX_JESD_SIZE 0x4000u
+#define KC705_ADI_RX_TPL 0x0001C000u
+#define KC705_ADI_RX_TPL_SIZE 0x2000u
 
 #ifdef KC705_REGMAP_TABLE
 typedef struct { const char *name; uint32_t addr; uint32_t reset; uint8_t access; } kc705_reg_info_t;

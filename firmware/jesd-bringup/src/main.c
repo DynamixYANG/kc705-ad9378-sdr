@@ -169,6 +169,72 @@ fail:
 	return -1;
 }
 
+
+/* ---- test signal and capture (after the links are up) */
+#define DP_ORX_BASE    (REG_WINDOW + 0x4000u)   /* regmap ORX block */
+#define DP_BURST_BASE  (REG_WINDOW + 0x5000u)   /* regmap BURST block, DDR3 offset 0 = 0x8400_0000 */
+#define DAC_CH(ch)     (TX_TPL_BASE + 0x400u + (ch) * 0x40u)
+static uint16_t tx_att_mdb = 30000;     /* start low: 30 dB Tx attenuation */
+static uint8_t orx_gain = 255;
+
+static void radio_on(void)
+{
+	uint32_t r, st = 0;
+	if (!talise_up) { cprintf("run init first\r\n"); return; }
+	r = TALISE_setTxAttenuation(&talDevice, TAL_TX1, tx_att_mdb);
+	r |= TALISE_setTxAttenuation(&talDevice, TAL_TX2, 41950);
+	r |= TALISE_setObsRxManualGain(&talDevice, TAL_ORX1, orx_gain);
+	r |= TALISE_setTxToOrxMapping(&talDevice, 0, TAL_MAP_TX1_ORX, TAL_MAP_NONE);
+	r |= TALISE_radioOn(&talDevice);
+	r |= TALISE_setRxTxEnable(&talDevice, TAL_ORX1_EN, TAL_TX1);
+	TALISE_getRadioState(&talDevice, &st);
+	cprintf("radio on (Tx1 atten %u mdB, ORx1 gain index %u): API %s, radio state 0x%08x\r\n",
+		tx_att_mdb, orx_gain, r ? "ERROR" : "ok", (unsigned)st);
+}
+
+/* complex tone on Tx1 (converters 0 = I, 1 = Q) from the TPL DDS; Tx2 silent */
+static void cw(int32_t khz, uint32_t scale)
+{
+	int32_t incr = (int32_t)(((int64_t)khz * 65536 + 245760) / 491520);   /* fs = 491.52 MSPS */
+	uint16_t inc = (uint16_t)incr;
+	for (int ch = 0; ch < 4; ch++) {
+		uint32_t sc = ch < 2 ? scale : 0;
+		reg_wr(DAC_CH(ch) + 0x00, sc);
+		reg_wr(DAC_CH(ch) + 0x04, ((ch == 1 ? 0x4000u : 0u) << 16) | inc);
+		reg_wr(DAC_CH(ch) + 0x08, 0);
+		reg_wr(DAC_CH(ch) + 0x0C, 0);
+		reg_wr(DAC_CH(ch) + 0x18, 0);              /* DAC_DDS_SEL = DDS */
+	}
+	reg_wr(TX_TPL_BASE + 0x44, 1);                    /* SYNC */
+	cprintf("CW: DDS incr %d (%d kHz requested, %d Hz actual), scale 0x%04x on Tx1 I/Q\r\n", incr, (int)khz,
+		(int)(((int64_t)incr * 491520000) / 65536), (unsigned)scale);
+}
+
+static void capture(uint32_t bytes, uint32_t src)
+{
+	uint32_t st = 0, t;
+	bytes &= ~63u;
+	reg_wr(DP_ORX_BASE + 0x08, 1);       /* one ORx slot */
+	reg_wr(DP_ORX_BASE + 0x30, src);     /* 0 JESD ORx, 2 Tx digital loopback */
+	reg_wr(DP_ORX_BASE + 0x34, 0);       /* no decimation */
+	reg_wr(DP_BURST_BASE + 0x04, 2);     /* abort anything pending */
+	reg_wr(DP_BURST_BASE + 0x04, 0);
+	reg_wr(DP_BURST_BASE + 0x18, 0);
+	reg_wr(DP_BURST_BASE + 0x1C, bytes);
+	reg_wr(DP_BURST_BASE + 0x08, 0x6);   /* capture, immediate */
+	reg_wr(DP_BURST_BASE + 0x04, 1);     /* arm */
+	reg_wr(DP_BURST_BASE + 0x04, 0);
+	for (t = 0; t < 1000; t++) {
+		st = reg_rd(DP_BURST_BASE + 0x28);
+		if (st & 0x4)
+			break;
+		delay_ms(1);
+	}
+	cprintf("CAPTURE %s: %u bytes at 0x84000000, src %u, status 0x%03x, errors %u, %u ms\r\n",
+		(st & 4) ? "DONE" : "TIMEOUT", (unsigned)bytes, (unsigned)src, (unsigned)st,
+		(unsigned)reg_rd(DP_BURST_BASE + 0x2C), (unsigned)t);
+}
+
 static void lcd_status(void)
 {
 	char l1[17], l2[17];
@@ -223,7 +289,13 @@ static void help(void)
 		"  lo <MHz>      RF PLL frequency used by the next init (now %u MHz)\r\n"
 		"  spilog 0|1    print every AD9378 SPI access\r\n"
 		"  r <addr>      AD9378 register read (hex)\r\n"
-		"  w <addr> <v>  AD9378 register write (hex)\r\n", (unsigned)(rf_lo_hz / 1000000u));
+		"  w <addr> <v>  AD9378 register write (hex)\r\n"
+		"  txatt <mdB>   Tx1 attenuation for radio (now %u)\r\n"
+		"  orxgain <n>   ORx1 manual gain index for radio (now %u)\r\n"
+		"  radio         radio on, Tx1 + ORx1 enabled\r\n"
+		"  cw <kHz> <scale hex>  Tx1 DDS tone\r\n"
+		"  cap <bytes> [src]     ORx capture to DDR3 0x84000000 (src 0 JESD, 2 Tx loopback)\r\n",
+		(unsigned)(rf_lo_hz / 1000000u), tx_att_mdb, orx_gain);
 }
 
 static void relink(void)
@@ -293,6 +365,26 @@ int main(void)
 			unsigned a = strtoul(line + 2, &e, 16), v = strtoul(e, NULL, 16);
 			spi_reg_write(SPI_CS_AD9378, a, v);
 			cprintf("0x%04x <- 0x%02x\r\n", a, v);
+		} else if (!strncmp(line, "txatt ", 6)) {
+			tx_att_mdb = strtoul(line + 6, NULL, 10);
+			if (talise_up)
+				TALISE_setTxAttenuation(&talDevice, TAL_TX1, tx_att_mdb);
+			cprintf("Tx1 attenuation %u mdB\r\n", tx_att_mdb);
+		} else if (!strncmp(line, "orxgain ", 8)) {
+			orx_gain = strtoul(line + 8, NULL, 10);
+			if (talise_up)
+				TALISE_setObsRxManualGain(&talDevice, TAL_ORX1, orx_gain);
+			cprintf("ORx1 gain index %u\r\n", orx_gain);
+		} else if (!strcmp(line, "radio")) {
+			radio_on();
+		} else if (!strncmp(line, "cw ", 3)) {
+			char *e;
+			long k = strtol(line + 3, &e, 10);
+			cw(k, strtoul(e, NULL, 16));
+		} else if (!strncmp(line, "cap ", 4)) {
+			char *e;
+			unsigned long n = strtoul(line + 4, &e, 0);
+			capture(n, strtoul(e, NULL, 0));
 		} else if (line[0]) {
 			help();
 		}

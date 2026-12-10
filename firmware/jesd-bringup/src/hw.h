@@ -20,10 +20,10 @@
 #define REG_WINDOW       0x7C000000u
 #define TX_XCVR_BASE     (REG_WINDOW + 0x10000u)
 #define ORX_XCVR_BASE    (REG_WINDOW + 0x11000u)
-#define TX_JESD_BASE     (REG_WINDOW + 0x12000u)
-#define ORX_JESD_BASE    (REG_WINDOW + 0x13000u)
-#define TX_TPL_BASE      (REG_WINDOW + 0x14000u)
-#define ORX_TPL_BASE     (REG_WINDOW + 0x15000u)
+#define TX_JESD_BASE     (REG_WINDOW + 0x14000u)   /* 16 KB */
+#define ORX_JESD_BASE    (REG_WINDOW + 0x18000u)   /* 16 KB */
+#define TX_TPL_BASE      (REG_WINDOW + 0x12000u)   /* 8 KB */
+#define ORX_TPL_BASE     (REG_WINDOW + 0x1C000u)   /* 8 KB */
 
 /* ---- axi_gpio bits (rtl system_top.v): ch2 holds gpio 63..32 */
 #define GPIO_DATA   0x00u

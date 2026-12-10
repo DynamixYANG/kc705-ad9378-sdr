@@ -47,7 +47,7 @@ Licensing: the Talise API is under ADI's AD9378-AD9379 API license; keep it in t
 | Item | Value |
 |---|---|
 | Register window (MicroBlaze) | 0x7C000000, 128 KB; same layout as PCIe BAR0 / UDP control |
-| ADI cores | +0x10000 tx_xcvr, +0x11000 orx_xcvr, +0x12000 tx_jesd, +0x13000 orx_jesd, +0x14000 tx_tpl, +0x15000 orx_tpl |
+| ADI cores | +0x10000 tx_xcvr, +0x11000 orx_xcvr, +0x12000 tx_tpl (8 KB), +0x14000 tx_jesd (16 KB), +0x18000 orx_jesd (16 KB), +0x1C000 orx_tpl (8 KB) |
 | axi_clkgen (device clock) | 0x43C00000, MicroBlaze only |
 | DDR3 | 0x80000000; firmware owns the first 64 MB; burst regions start at 0x84000000 (960 MB) |
 | IRQs | 12 mailbox, 13 Tx JESD, 14 ORx JESD |

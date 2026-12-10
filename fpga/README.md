@@ -84,10 +84,10 @@ MicroBlaze、PCIe BAR0（XDMA AXI-Lite，BAR 翻译到 0x7C000000）、UDP 控�
 | 0x00000 | 数据通路寄存器（`docs/regmap/regmap.yaml`） |
 | 0x10000 | Tx `axi_adxcvr` |
 | 0x11000 | ORx `axi_adxcvr` |
-| 0x12000 | Tx `axi_jesd204_tx` |
-| 0x13000 | ORx `axi_jesd204_rx` |
-| 0x14000 | Tx TPL（DAC） |
-| 0x15000 | ORx TPL（ADC，M=2：选中的 ORx 输入的 I/Q） |
+| 0x12000 | Tx TPL（DAC），8 KB |
+| 0x14000 | Tx `axi_jesd204_tx`，16 KB |
+| 0x18000 | ORx `axi_jesd204_rx`，16 KB |
+| 0x1C000 | ORx TPL（ADC，M=2：选中的 ORx 输入的 I/Q） |
 
 MicroBlaze 地址：窗口 0x7C000000；`axi_clkgen`（器件时钟）0x43C00000；其余（UART、IIC、SPI、GPIO、sysid…）同 ADI KC705 基础工程。
 

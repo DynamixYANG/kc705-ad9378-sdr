@@ -342,11 +342,12 @@ blocks:
     version: 1
     desc: >
       ADI IP cores, mapped for read-only debug by hosts; writes belong to kc705-cfgd.
-      Each sub-window is 4 KB with the ADI core's own register layout (no BLOCK_ID convention).
+      Each sub-window has the ADI core's own register layout (no BLOCK_ID convention). The JESD (16 KB)
+      and TPL (8 KB) cores decode their whole AXI address, so each window is that size and aligned to it.
     regs:
       - {name: TX_XCVR,       offset: 0x0000, access: ro, window: 0x1000, desc: "axi_adxcvr (Tx)"}
       - {name: RX_XCVR,       offset: 0x1000, access: ro, window: 0x1000, desc: "axi_adxcvr (ORx)"}
-      - {name: TX_JESD,       offset: 0x2000, access: ro, window: 0x1000, desc: "axi_jesd204_tx"}
-      - {name: RX_JESD,       offset: 0x3000, access: ro, window: 0x1000, desc: "axi_jesd204_rx"}
-      - {name: TX_TPL,        offset: 0x4000, access: ro, window: 0x1000, desc: "ad_ip_jesd204_tpl_dac"}
-      - {name: RX_TPL,        offset: 0x5000, access: ro, window: 0x1000, desc: "ad_ip_jesd204_tpl_adc"}
+      - {name: TX_TPL,        offset: 0x2000, access: ro, window: 0x2000, desc: "ad_ip_jesd204_tpl_dac"}
+      - {name: TX_JESD,       offset: 0x4000, access: ro, window: 0x4000, desc: "axi_jesd204_tx"}
+      - {name: RX_JESD,       offset: 0x8000, access: ro, window: 0x4000, desc: "axi_jesd204_rx"}
+      - {name: RX_TPL,        offset: 0xC000, access: ro, window: 0x2000, desc: "ad_ip_jesd204_tpl_adc"}
