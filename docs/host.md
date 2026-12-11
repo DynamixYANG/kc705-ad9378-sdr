@@ -148,6 +148,34 @@ them, and `ORX.STATUS.OVF` stays set until `ORX.OVERFLOWS` is cleared. The high-
 the current level when written. A DDR3 ring buffer in front of the C2H FIFO (seconds of buffering) is
 planned.
 
+### Real-time scheduling (rx_rt_prio, tx_rt_prio)
+
+`rx_rt_prio` (on by default, 50) and `tx_rt_prio` (off by default) only take effect when the process may
+use SCHED_FIFO; otherwise libkc705 prints a one-line note on stderr and runs the thread normally. Without
+it, a busy host lets the ORx FIFO fill: at ORX.DECIM /2 `ORX.FIFO_HWM` reached 91% of 512 KB in 30 s on
+the bench with the receive thread at normal priority. Grant it one of these ways:
+
+* Per user, with an rtprio limit (needs a new login):
+  ```sh
+  echo "$USER - rtprio 95" | sudo tee /etc/security/limits.d/99-kc705.conf
+  ulimit -r                      # after logging in again: 95
+  ```
+  `tx_cpu` / `rx_cpu` pinning and the AIO buffers' `mlock` also like `memlock unlimited` in the same file.
+* Per program, with a file capability (lost when the binary is rebuilt or replaced):
+  ```sh
+  sudo setcap cap_sys_nice+ep "$(readlink -f "$(which SoapySDRUtil)")"   # or your own application
+  ```
+  A capability on a Python interpreter applies to every script it runs; prefer the limits file there.
+* Under systemd: `LimitRTPRIO=95` (and `LimitMEMLOCK=infinity`) in the service unit.
+
+Check: the note on stderr disappears, and `ps -eLo pid,tid,cls,rtprio,comm | grep FF` lists the thread.
+
+Do **not** give the XDMA driver's own threads real-time priority. With `insmod xdma.ko poll_mode=1` the
+driver completes transfers in kernel threads (`cmpl_status_th*`); set to SCHED_FIFO they spin, the
+kernel's RT throttling (`kernel.sched_rt_runtime_us`, 950 ms per second) then stops them for 50 ms every
+second, and Tx underflows about once a second (seen on the bench at x2). Leave them at normal priority;
+Tx at x2 is then clean except for one underflow at start-up, before the FIFO fills.
+
 ## Try it without hardware
 
 ```sh
