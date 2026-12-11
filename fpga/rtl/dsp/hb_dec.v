@@ -3,7 +3,9 @@
 //               stage at the JESD rate (2 samples per device clock).
 //   SPC_IN = 1: one input sample per valid, one output every second valid.
 // y[m] = 0.5 x[2m-c] + sum_k g_k (x[2m-c-(2k-1)] + x[2m-c+(2k-1)]), rounded, saturated to 16 bits.
-// Latency: 10 clocks from the valid that completes the window to out_valid (1 window + hb_mac).
+// Latency: 11 clocks from the valid that completes the window to out_valid (input register, window,
+// hb_mac). The input register is replicated (max_fanout) so the window clock enables do not hang off
+// the caller's valid logic.
 // The window has no reset (power-up zero); rst only clears the phase and the valid chain.
 `timescale 1ns/1ps
 `default_nettype none
@@ -22,23 +24,29 @@ module hb_dec #(
   reg signed [15:0] xi [0:HB_N-1];
   reg signed [15:0] xq [0:HB_N-1];
   reg               ph = 1'b0;
-  reg               v0 = 1'b0;
+  (* max_fanout = 64 *) reg v0 = 1'b0;
+  (* max_fanout = 64 *) reg in_v_q = 1'b0;
+  reg [SPC_IN*32-1:0] in_d_q = 0;
   integer i;
   initial for (i = 0; i < HB_N; i = i + 1) begin xi[i] = 0; xq[i] = 0; end
 
-  wire take = in_valid && (SPC_IN == 2 || ph);
+  always @(posedge clk) begin
+    in_v_q <= in_valid && !rst;
+    in_d_q <= in_data;
+  end
+  wire take = in_v_q && (SPC_IN == 2 || ph);
   always @(posedge clk) begin
     if (rst) ph <= 1'b0;
-    else if (in_valid && SPC_IN == 1) ph <= ~ph;
+    else if (in_v_q && SPC_IN == 1) ph <= ~ph;
     v0 <= take && !rst;
-    if (in_valid) begin
+    if (in_v_q) begin
       if (SPC_IN == 2) begin
         for (i = HB_N - 1; i >= 2; i = i - 1) begin xi[i] <= xi[i-2]; xq[i] <= xq[i-2]; end
-        xi[1] <= in_data[15:0];  xq[1] <= in_data[31:16];
-        xi[0] <= in_data[SPC_IN*32-17 -: 16]; xq[0] <= in_data[SPC_IN*32-1 -: 16];
+        xi[1] <= in_d_q[15:0];  xq[1] <= in_d_q[31:16];
+        xi[0] <= in_d_q[SPC_IN*32-17 -: 16]; xq[0] <= in_d_q[SPC_IN*32-1 -: 16];
       end else begin
         for (i = HB_N - 1; i >= 1; i = i - 1) begin xi[i] <= xi[i-1]; xq[i] <= xq[i-1]; end
-        xi[0] <= in_data[15:0]; xq[0] <= in_data[31:16];
+        xi[0] <= in_d_q[15:0]; xq[0] <= in_d_q[31:16];
       end
     end
   end

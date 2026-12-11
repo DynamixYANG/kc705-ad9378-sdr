@@ -187,7 +187,7 @@ async def tx_interpolation(dut):
         pull = 2 * (first + 32 * D)
         dut._log.info("interp x%d: impulse pulled at tick %d, at the DAC at tick %d (delay %d)", D, pull, pk, pk - pull)
         assert pull % (2 * D) == 0
-        assert pk - pull == {1: 45, 2: 109, 3: 213}[log2d] or os.environ.get("CAL"), pk - pull
+        assert pk - pull == {1: 47, 2: 111, 3: 215}[log2d] or os.environ.get("CAL"), pk - pull
 
 
 def test_tx_interp():

@@ -8,9 +8,9 @@
 `timescale 1ns/1ps
 `default_nettype none
 module orx_decim #(
-  parameter [63:0] LAT_1 = 64'd37,
-  parameter [63:0] LAT_2 = 64'd95,
-  parameter [63:0] LAT_3 = 64'd191
+  parameter [63:0] LAT_1 = 64'd39,
+  parameter [63:0] LAT_2 = 64'd99,
+  parameter [63:0] LAT_3 = 64'd197
 ) (
   input  wire         clk,
   input  wire         rst,
@@ -28,16 +28,31 @@ module orx_decim #(
   hb_dec #(.SPC_IN(1)) u_s2 (.clk(clk), .rst(rst), .in_valid(v1), .in_data(d1), .out_valid(v2), .out_data(d2));
   hb_dec #(.SPC_IN(1)) u_s3 (.clk(clk), .rst(rst), .in_valid(v2), .in_data(d2), .out_valid(v3), .out_data(d3));
 
-  wire        sv = (log2d == 2'd1) ? v1 : (log2d == 2'd2) ? v2 : v3;
-  wire [31:0] sd = (log2d == 2'd1) ? d1 : (log2d == 2'd2) ? d2 : d3;
-  wire [63:0] st = bus_t - ((log2d == 2'd1) ? LAT_1 : (log2d == 2'd2) ? LAT_2 : LAT_3);
+  // log2d is static: decode it into registers; the stage select is registered once (data and its
+  // time move together, so the timestamps are unchanged)
+  reg         m1 = 1'b0, m2 = 1'b0, m0 = 1'b1;
+  reg  [63:0] lat = LAT_3;
+  always @(posedge clk) begin
+    m0  <= (log2d == 2'd0);
+    m1  <= (log2d == 2'd1);
+    m2  <= (log2d == 2'd2);
+    lat <= (log2d == 2'd1) ? LAT_1 : (log2d == 2'd2) ? LAT_2 : LAT_3;
+  end
+  (* max_fanout = 32 *) reg sv = 1'b0;
+  reg  [31:0] sd = 32'd0;
+  reg  [63:0] st = 64'd0;
+  always @(posedge clk) begin
+    sv <= m1 ? v1 : m2 ? v2 : v3;
+    sd <= m1 ? d1 : m2 ? d2 : d3;
+    st <= bus_t - lat;
+  end
 
   reg [1:0]  n;
   reg [95:0] acc;
   reg [63:0] acc_t;
   always @(posedge clk) begin
     valid <= 1'b0;
-    if (rst || log2d == 2'd0) begin
+    if (rst || m0) begin
       n <= 2'd0;
     end else if (sv) begin
       n <= n + 2'd1;

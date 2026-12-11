@@ -61,17 +61,51 @@ module orx_packetizer #(
   reg  [31:0] c_win;          // input words per packet (multiple of 4 for sc12)
   reg  [63:0] c_total;        // input words for a finite capture, 0 = continuous
 
-  // ---- configuration arithmetic (registered, used in S_CFG) ----
-  wire        two_ch   = (chan_mask == 2'b11);
-  wire [15:0] y        = pkt_bytes[19:4];                    // 16-byte units, packets < 1 MB
-  wire [32:0] y_div3   = ({17'd0, y} * 33'h0AAAB) >> 17;      // exact floor(y/3) for 16-bit y
-  wire [31:0] win_sc12 = {y_div3[29:0], 2'b00};
-  wire [31:0] win_raw  = fmt_sc12 ? win_sc12 : {16'd0, y};
+  // ---- configuration arithmetic: a free-running 3-stage pipeline (timing at 245.76 MHz) ----
+  // The inputs are static registers while the engine is idle; S_IDLE waits CFG_SETTLE clocks with
+  // enable high before S_CFG loads the results, so a config written together with enable is seen.
+  localparam CFG_SETTLE = 4'd6;
   wire [31:0] win_max  = FIFO_WORDS / 2;
-  wire [31:0] win_cfg  = (win_raw == 0) ? (fmt_sc12 ? 32'd4 : 32'd1)
-                       : (win_raw > win_max) ? win_max : win_raw;
-  wire [63:0] tot_raw  = two_ch ? ((num_samps + 64'd1) >> 1) : ((num_samps + 64'd3) >> 2);
-  wire [63:0] tot_cfg  = fmt_sc12 ? ((tot_raw + 64'd3) & ~64'd3) : tot_raw;
+  // stage 1
+  reg         p1_sc12 = 1'b0, p1_two = 1'b0, p1_zero = 1'b0, p1_wz = 1'b0;
+  reg  [15:0] p1_y = 16'd0;
+  reg  [32:0] p1_ydiv3 = 33'd0;
+  reg  [63:0] p1_tot = 64'd0;
+  // stage 2
+  reg         p2_sc12 = 1'b0, p2_zero = 1'b0;
+  reg  [31:0] p2_win = 32'd1;
+  reg  [63:0] p2_tot = 64'd0;
+  // stage 3 (what S_CFG loads)
+  reg  [31:0] cfg_win = 32'd1, cfg_need = 32'd9;
+  reg         cfg_win1 = 1'b1;
+  reg  [63:0] cfg_tot = 64'd0;
+  reg  [5:0]  cfg_tpw = 6'd4;
+  always @(posedge clk) begin
+    p1_sc12  <= fmt_sc12;
+    p1_two   <= (chan_mask == 2'b11);
+    p1_zero  <= (num_samps == 64'd0);
+    p1_y     <= pkt_bytes[19:4];                                  // 16-byte units, packets < 1 MB
+    p1_ydiv3 <= ({17'd0, pkt_bytes[19:4]} * 33'h0AAAB) >> 17;     // exact floor(y/3) for 16-bit y
+    p1_wz    <= fmt_sc12 ? (pkt_bytes[19:4] < 16'd3) : (pkt_bytes[19:4] == 16'd0);
+    p1_tot   <= (chan_mask == 2'b11) ? ((num_samps + 64'd1) >> 1) : ((num_samps + 64'd3) >> 2);
+
+    p2_sc12  <= p1_sc12;
+    p2_zero  <= p1_zero;
+    if (p1_wz)
+      p2_win <= p1_sc12 ? 32'd4 : 32'd1;
+    else if (p1_sc12)
+      p2_win <= ({p1_ydiv3[29:0], 2'b00} > win_max) ? win_max : {p1_ydiv3[29:0], 2'b00};
+    else
+      p2_win <= ({16'd0, p1_y} > win_max) ? win_max : {16'd0, p1_y};
+    p2_tot   <= p1_sc12 ? ((p1_tot + 64'd3) & ~64'd3) : p1_tot;
+
+    cfg_win  <= p2_win;
+    cfg_need <= (p2_sc12 ? (p2_win >> 2) * 32'd3 : p2_win) + 32'd8;
+    cfg_win1 <= (p2_win == 32'd1);
+    cfg_tot  <= p2_zero ? 64'd0 : p2_tot;
+    cfg_tpw  <= ((chan_mask == 2'b11) ? 6'd2 : 6'd4) << tpw_log2;
+  end
+  reg  [3:0]  settle = 4'd0;
 
   // ---- slotting state ----
   reg  [31:0] w_in_pkt;       // input words in the open slot
@@ -103,17 +137,22 @@ module orx_packetizer #(
   reg  [31:0] c_bpw;          // payload bytes per input word: 16 (sc16) or 12 (sc12)
   reg  [31:0] c_need;         // FIFO words a full slot needs, + 8
   reg         c_win1;         // c_win == 1
-  reg         room_r = 1'b0, has_room_r = 1'b0;
+  reg         room_r = 1'b0, has_room_r = 1'b0, hdr_ok_r = 1'b0;
+  wire [$clog2(HDR_DEPTH):0] hdr_depth;
   always @(posedge clk) begin
     room_r     <= {{(32-LW-1){1'b0}}, free_words} >= c_need;
     has_room_r <= {{(32-LW-1){1'b0}}, free_words} >= win_max + 32'd16;
+    // header FIFO has space for several more pushes: a register, so the downstream ready paths
+    // (burst readback) do not start at the FIFO's pointer synchronizers. The depth is ~2 clocks
+    // stale and at most one header is pushed per clock, so a margin of 8 is safe.
+    hdr_ok_r   <= hdr_full_n && (hdr_depth <= HDR_DEPTH - 8);
   end
   wire        at_slot_start = (w_in_pkt == 32'd0);
   wire        left_lt_win   = (left[63:32] == 32'd0) && (left[31:0] < c_win);
   wire [31:0] this_w        = (c_total != 0 && left_lt_win) ? left[31:0] : c_win;
-  wire        room          = room_r && hdr_full_n;
+  wire        room          = room_r && hdr_ok_r;
   wire        keep_now      = at_slot_start ? room : slot_keep;
-  assign has_room = has_room_r && hdr_full_n;
+  assign has_room = has_room_r && hdr_ok_r;
   wire        in_take_now   = keep_now;
   wire [31:0] w_next        = w_in_pkt + 32'd1;
   wire        last_total    = (c_total != 0) && (left == 64'd1);
@@ -155,18 +194,24 @@ module orx_packetizer #(
       case (state)
         S_IDLE: begin
           done <= 1'b0;
-          if (enable && hdr_full_n) state <= S_CFG;   // FIFOs out of reset
+          // FIFOs out of reset, and the config pipeline has settled since enable went high
+          if (!enable) settle <= 4'd0;
+          else if (settle != CFG_SETTLE) settle <= settle + 4'd1;
+          if (enable && hdr_ok_r && settle == CFG_SETTLE) begin
+            state <= S_CFG;
+            settle <= 4'd0;
+          end
         end
         S_CFG: begin
           c_sc12  <= fmt_sc12;
           c_mask  <= (chan_mask == 2'b00) ? 2'b01 : chan_mask;
-          c_tpw   <= (two_ch ? 6'd2 : 6'd4) << tpw_log2;
-          c_win   <= win_cfg;
-          c_total <= (num_samps == 0) ? 64'd0 : tot_cfg;
-          left    <= (num_samps == 0) ? 64'd0 : tot_cfg;
+          c_tpw   <= cfg_tpw;
+          c_win   <= cfg_win;
+          c_total <= cfg_tot;
+          left    <= cfg_tot;
           c_bpw   <= fmt_sc12 ? 32'd12 : 32'd16;
-          c_need  <= (fmt_sc12 ? (win_cfg >> 2) * 32'd3 : win_cfg) + 32'd8;
-          c_win1  <= (win_cfg == 32'd1);
+          c_need  <= cfg_need;
+          c_win1  <= cfg_win1;
           w_in_pkt <= 32'd0;
           ts_valid <= 1'b0;
           seq <= 32'd0;
@@ -295,7 +340,7 @@ module orx_packetizer #(
     .m_axis_tdata(hq_tdata), .m_axis_tkeep(), .m_axis_tvalid(hq_tvalid), .m_axis_tready(hq_tready),
     .m_axis_tlast(), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(),
     .s_pause_req(1'b0), .s_pause_ack(), .m_pause_req(1'b0), .m_pause_ack(),
-    .s_status_depth(), .s_status_depth_commit(), .s_status_overflow(), .s_status_bad_frame(),
+    .s_status_depth(hdr_depth), .s_status_depth_commit(), .s_status_overflow(), .s_status_bad_frame(),
     .s_status_good_frame(), .m_status_depth(), .m_status_depth_commit(), .m_status_overflow(),
     .m_status_bad_frame(), .m_status_good_frame());
 

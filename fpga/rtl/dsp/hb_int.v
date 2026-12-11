@@ -5,7 +5,8 @@
 //   SPC_OUT = 2: both outputs together, out_data = {z[2m+1], z[2m]}, one out_valid per input.
 //   SPC_OUT = 1: out_stb pulls the outputs one at a time (z[2m] then z[2m+1]); the caller strobes twice per
 //                input period with a fixed phase, so each pair is read exactly once.
-// Latency: 11 clocks from in_valid to the pair being ready (window + hb_mac + pair register).
+// Latency: 12 clocks from in_valid to the pair being ready (input register + window + hb_mac + pair
+// register). The input register is replicated (max_fanout) for the window clock enables.
 `timescale 1ns/1ps
 `default_nettype none
 module hb_int #(
@@ -24,14 +25,18 @@ module hb_int #(
   localparam ML = 9;                 // hb_mac latency
   reg signed [15:0] ui [0:W-1];
   reg signed [15:0] uq [0:W-1];
-  reg               v0 = 1'b0;
+  (* max_fanout = 64 *) reg v0 = 1'b0;
+  (* max_fanout = 64 *) reg in_v_q = 1'b0;
+  reg [31:0]        in_d_q = 32'd0;
   integer i;
   initial for (i = 0; i < W; i = i + 1) begin ui[i] = 0; uq[i] = 0; end
   always @(posedge clk) begin
-    v0 <= in_valid && !rst;
-    if (in_valid) begin
+    in_v_q <= in_valid && !rst;
+    in_d_q <= in_data;
+    v0 <= in_v_q && !rst;
+    if (in_v_q) begin
       for (i = W - 1; i >= 1; i = i - 1) begin ui[i] <= ui[i-1]; uq[i] <= uq[i-1]; end
-      ui[0] <= in_data[15:0]; uq[0] <= in_data[31:16];
+      ui[0] <= in_d_q[15:0]; uq[0] <= in_d_q[31:16];
     end
   end
 

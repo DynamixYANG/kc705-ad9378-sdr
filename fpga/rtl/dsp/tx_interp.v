@@ -4,7 +4,7 @@
 // The pull cadence is locked to time_now: host sample k covers device ticks [kD, (k+1)D), and a word is
 // taken when time_now is a multiple of 2D (2 channels) or 4D (1 channel). The output never stalls; an
 // empty source gives zeros, as in the bypass path. log2d = 0 is not handled here (the core uses iq_unpack).
-// A sample taken at time_now = t reaches the bus at t + DELAY_n ticks (DELAY_1/2/3 = 45/109/213, from
+// A sample taken at time_now = t reaches the bus at t + DELAY_n ticks (DELAY_1/2/3 = 47/111/215, from
 // test_resample.py); the core feeds the Tx engine's time gate with that offset.
 // ready is the take strobe for `word` (combinational, like iq_unpack). bus is registered.
 `timescale 1ns/1ps

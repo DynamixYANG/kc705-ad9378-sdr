@@ -75,11 +75,15 @@ module burst_engine #(
   reg  [31:0] play_left, cap_left;
   reg         play_nz, cap_nz, cap_first;
   // play length = (tx_len / 16) * repeat, pipelined from the static configuration
-  reg  [31:0] pw_a = 32'd0, pw_b = 32'd0, play_words_c = 32'd0, prefill_c = 32'd0, prefill;
+  // (two registers after the multiply so Vivado can fill the DSP M/P and cascade registers)
+  reg  [31:0] pw_a = 32'd0, pw_b = 32'd0, pw_m1 = 32'd0, pw_m2 = 32'd0;
+  reg  [31:0] play_words_c = 32'd0, prefill_c = 32'd0, prefill;
   always @(posedge clk) begin
     pw_a         <= tx_len >> 4;
     pw_b         <= (tx_repeat == 0) ? 32'd1 : tx_repeat;
-    play_words_c <= pw_a * pw_b;
+    pw_m1        <= pw_a * pw_b;
+    pw_m2        <= pw_m1;
+    play_words_c <= pw_m2;
     prefill_c    <= (tx_repeat == 0 || play_words_c > PREFILL_WORDS) ? PREFILL_WORDS : play_words_c;
   end
   reg         play_inf, do_play, do_cap;
@@ -194,6 +198,13 @@ module burst_engine #(
   reg  [63:0] cap_t0;
   wire   cap_take      = cap_on && s_cap_valid && (s_cap_time >= cap_t0);
   wire [31:0] rq_words = rq_depth_dev >> 4;
+  // prefetch level reached, registered (timing: the FIFO depth is a long path); the FIFO only fills
+  // while ARMED, so a one-clock-old flag only delays the start. armed_dly skips the first clocks of
+  // ARMED, while the flag still refers to the previous prefill value.
+  reg         pre_ok = 1'b0;
+  reg  [2:0]  armed_dly = 3'd0;
+  always @(posedge clk)
+    pre_ok <= (rq_words >= prefill) || (rq_tvalid && rq_words + 32'd16 >= prefill);
 
   reg drain_load;                     // B_DRAIN after an upload (reported as LOADING, not RUNNING)
   assign status = {calib_d, 3'd0, (st == B_LOAD || st == B_LOADPAD || (st == B_DRAIN && drain_load)), err_l,
@@ -246,6 +257,8 @@ module burst_engine #(
             wr_base_d <= orx_base;
             if (mode[0]) rd_start_d <= 1;
             if (mode[1]) wr_start_d <= 1;
+            prefill <= prefill_c;
+            armed_dly <= 3'd7;   // > the play-length pipeline depth
             st <= B_ARMED;
           end else if ((readback || rb_q) && rd_quiet) begin
             rb_q <= 0;
@@ -275,7 +288,8 @@ module burst_engine #(
           play_left <= play_words_c; play_nz <= (play_words_c != 0); prefill <= prefill_c;
           // wait for prefetch, then for the trigger time (the first RUN cycle has time_now == trig)
           // (FIFO depth excludes up to 16 words held in its output registers and width adapter)
-          if ((!do_play || rq_words >= prefill || (rq_tvalid && rq_words + 32'd16 >= prefill)) &&
+          if (armed_dly != 3'd0) armed_dly <= armed_dly - 3'd1;
+          if (armed_dly == 3'd0 && (!do_play || pre_ok) &&
               (mode[2] || t_next >= trig_time)) begin
             st <= B_RUN;
             cap_t0 <= t_next;

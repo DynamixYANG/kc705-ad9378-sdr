@@ -284,10 +284,10 @@ module kc705_dp_core #(
   // DAC time of a word taken this cycle: iq_unpack register (2 ticks), or the interpolator latency
   // (tx_interp.v; measured in test_resample.py)
   reg  [63:0] time_out = 64'd0;   // time_now advances by 2 per clock, so this register equals time_now + lat
-  // Interpolated: the real delay is 47 / 111 / 215 ticks (tx_interp 45 / 109 / 213 + the dac_bus register)
-  // but words are pulled on a fixed cadence (every 2D or 4D ticks), so the release offset is rounded up
-  // to a multiple of the cadence: a word-aligned timestamp T then reaches the DAC at T-1 / T-1 / T-9
-  // (under one host sample).
+  // Interpolated: the real delay is 49 / 113 / 217 ticks (tx_interp 47 / 111 / 215 + the dac_bus register)
+  // but words are pulled on a fixed cadence (every 2D or 4D ticks), so the release offset is chosen so
+  // that the pull lands nearest: a word-aligned timestamp T reaches the DAC at T+1 / T+1 / T-7
+  // (under one host sample; test_dp_core.py loopback x2 stamps T+3, ORx stamp rounding included).
   wire [63:0] tx_lat = (d_tx_interp == 2'd1) ? 64'd49 : (d_tx_interp == 2'd2) ? 64'd112 :
                        (d_tx_interp == 2'd3) ? 64'd224 : 64'd4;
   always @(posedge dev_clk) time_out <= time_now + tx_lat + 64'd2;
