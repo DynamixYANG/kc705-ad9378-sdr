@@ -163,6 +163,27 @@ TEST(Rpc, TrackCals)
     EXPECT_EQ(dev.rpc().trackCalGet(), 0xFCu);
     EXPECT_EQ(dev.rpc().trackCalEnable(0x0C), 0x0Cu);
     EXPECT_EQ(m->radio().track_mask, 0x0Cu);
+
+    // init cal mask for the next init, 0xFFFFFFFF restores the use case default
+    EXPECT_EQ(dev.rpc().call(KC705_OP_CAL_INIT_MASK_SET, {0x400}).words[0], 0x400u);
+    EXPECT_EQ(dev.rpc().call(KC705_OP_CAL_INIT_MASK_GET).words[0], 0x400u);
+    EXPECT_EQ(dev.rpc().call(KC705_OP_CAL_INIT_MASK_SET, {0xFFFFFFFFu}).words[0], (uint32_t)KC705_DEFAULT_INIT_CALS);
+
+    // Tx QEC tracking is pending until an ORx-off window lets it run
+    dev.rpc().trackCalEnable(KC705_TRACK_TX1_QEC | KC705_TRACK_ORX1_QEC);
+    auto st = dev.rpc().call(KC705_OP_TRACK_CAL_STATUS, {KC705_TRACK_TX1_QEC}).words;
+    ASSERT_EQ(st.size(), 6u);
+    EXPECT_EQ(st[3], 0u);
+    EXPECT_TRUE(st[5] & KC705_TRACK_TX1_QEC);
+    RpcReply r = dev.rpc().call(KC705_OP_TRACK_CAL_RUN_WINDOW, {1000});
+    ASSERT_EQ(r.status, KC705_RPC_ST_JOB_STARTED);
+    dev.rpc().waitJob(r.words[0], 2.0);
+    st = dev.rpc().call(KC705_OP_TRACK_CAL_STATUS, {KC705_TRACK_TX1_QEC}).words;
+    EXPECT_GT(st[3], 0u);
+    EXPECT_EQ(st[1], 100u);
+    EXPECT_EQ(st[5], 0u);
+    EXPECT_THROW(dev.rpc().call(KC705_OP_TRACK_CAL_STATUS, {0x0C}), RpcError); // one cal at a time
+    EXPECT_THROW(dev.rpc().call(KC705_OP_TRACK_CAL_RUN_WINDOW, {0}), RpcError);
 }
 
 TEST(Rpc, RejectsWrongImage)

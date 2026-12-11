@@ -132,6 +132,8 @@ static int track_cals(void *c, uint32_t mask)
     if (!R(c)->arm_up) return -(int)KC705_RPC_ST_NOT_READY;
     if ((e = fail(R(c), KC705_STEP_TRACK_CALS))) return e;
     R(c)->track_mask = mask;
+    if (mask & KC705_TRACK_ORX1_QEC) R(c)->track_iter[2]++;
+    if (mask & KC705_TRACK_ORX2_QEC) R(c)->track_iter[3]++;
     return 0;
 }
 static int reset(void *c)
@@ -268,6 +270,36 @@ static const kc705_profile_t *profile_get(void *c, unsigned i)
 {
     return i < R(c)->num_profiles ? &R(c)->profiles[i] : &R(c)->profiles[0];
 }
+static int track_cal_status(void *c, uint32_t cal, uint32_t out[6])
+{
+    kc705_radio_sim_t *r = R(c);
+    unsigned b;
+    if (!r->arm_up) return -(int)KC705_RPC_ST_NOT_READY;
+    if (!cal || (cal & (cal - 1)) || !(cal & KC705_TRACK_ALL)) return -(int)KC705_RPC_ST_BAD_ARG;
+    for (b = 0; !(cal & (1u << b)); b++) {}
+    out[0] = 0;
+    out[1] = (r->track_mask & cal) ? (r->track_iter[b] ? 100u : 0u) : 0u;
+    /* ORx QEC metric is the self-check image rejection in dB; Tx cals report a correction metric */
+    out[2] = (r->track_mask & cal) && r->track_iter[b] ? ((cal & (KC705_TRACK_ORX1_QEC | KC705_TRACK_ORX2_QEC)) ? 70u : 12u) : 0u;
+    out[3] = r->track_iter[b];
+    out[4] = r->track_iter[b];
+    /* Tx tracking cals wait for an ORx-off window; ORx QEC runs on its own */
+    out[5] = r->track_windows ? 0u
+                              : r->track_mask & (KC705_TRACK_TX1_LOL | KC705_TRACK_TX2_LOL | KC705_TRACK_TX1_QEC | KC705_TRACK_TX2_QEC);
+    return 0;
+}
+static int track_window(void *c, uint32_t ms)
+{
+    kc705_radio_sim_t *r = R(c);
+    unsigned b;
+    if (!r->arm_up) return -(int)KC705_RPC_ST_NOT_READY;
+    if (!r->cfg.orx_enable) return -(int)KC705_RPC_ST_NOT_SUPPORTED;
+    if (!ms || ms > 60000u) return -(int)KC705_RPC_ST_BAD_ARG;
+    r->track_windows++;
+    for (b = 2; b < 8; b++)
+        if (r->track_mask & (1u << b)) r->track_iter[b] += 1u + ms / 500u;
+    return 0;
+}
 static void version(void *c, uint32_t *api, uint32_t *arm, uint32_t *stream)
 {
     (void)c;
@@ -281,4 +313,5 @@ const kc705_radio_ops_t kc705_radio_sim_ops = {
     reset,       set_lo,      get_lo,      lo_locked,   set_tx_atten,  get_tx_atten,  orx_select,    set_orx_gain,
     get_orx_gain, load_gain_table, get_ranges, cal_status, jesd_status, jesd_prbs, xcvr_eyescan, temperature,
     gpio_set,    tdd_pins,    clk_status,  clk_select,  profile_count, profile_get,   version,
+    track_cal_status, track_window,
 };

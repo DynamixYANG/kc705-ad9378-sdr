@@ -26,3 +26,20 @@ xsct scripts/build_fw.tcl        # uses ../../fpga/projects/kc705_ad9378/ad9378_
 
 Load: program `system_top.bit`, then `xsct` `dow build/jesd_bringup.elf; con` on the MicroBlaze (code runs
 from DDR3). Console commands: `status`, `init`, `relink`, `lo <MHz>`, `spilog 0|1`, `r`/`w` AD9378 registers.
+
+### Calibration commands (Tx -> ORx)
+
+Masks are hex or names joined by `,` (`help`, `calnames` list them); a leading `+` / `-` edits the current
+mask, `default` / `none` also work.
+
+| Command | What it does |
+|---|---|
+| `initcal [m]` | init cal mask used by the next `init` (default 0xe1dcf: external LOL and Tx atten delay left out) |
+| `cal [m]` | manual one-shot init cals now: radio off, Tx1 -> ORx1 mapping, TALISE_runInitCals, radio back on |
+| `track [m]` | online tracking cals (`tx1qec,tx1lol,orx1qec`), applied now and after every `init` |
+| `orxoff <ms>` | drop the ORx1 enable for `ms` so Tx QEC / Tx LOL tracking can run (they wait while ORx is on) |
+| `calstat` | init cal result / error code, tracking enable / pending, Tx1 QEC / LOL and ORx1 QEC status |
+| `dcoff <hex>` | ORx digital DC offset enable (ORx1 = 4) |
+
+`scripts/cal/meas.sh <tag>` measures image (QMC), ORx DC and Tx LO leakage over the attenuator loopback;
+results on the board: `docs/calibration.md`.

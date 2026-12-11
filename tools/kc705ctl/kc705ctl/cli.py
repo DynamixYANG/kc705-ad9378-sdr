@@ -299,18 +299,111 @@ def cmd_ranges(args, dev):
     out(args, dev.rpc.ranges())
 
 
+# Talise init calibrations (taliseInitCalibrations_t, user guide v4.11 Table 70), same names as the
+# jesd-bringup console `initcal` / `cal` commands
+INIT_CALS = {
+    "txbbf": 0x00001, "adctuner": 0x00002, "tia": 0x00004, "dcoffset": 0x00008, "txattdelay": 0x00010,
+    "flash": 0x00040, "pathdelay": 0x00080, "txlolint": 0x00100, "txlolext": 0x00200, "txqec": 0x00400,
+    "lbrxlodelay": 0x00800, "lbrxqec": 0x01000, "orxlodelay": 0x10000, "orxqec": 0x20000, "txdac": 0x40000,
+    "adcstitch": 0x80000,
+}
+# Talise tracking calibrations (taliseTrackingCalibrations_t)
+TRACK_CALS = {"orx1qec": 0x04, "orx2qec": 0x08, "tx1lol": 0x10, "tx2lol": 0x20, "tx1qec": 0x40, "tx2qec": 0x80}
+INIT_CALS_DEFAULT = 0xFFFFFFFF  # CAL_INIT_MASK_SET: back to the use case default
+
+
+def parse_mask(s, names, current=0):
+    """'0x400', 'txqec,txlolint', 'none', 'all', '+txlolext' / '-tia' or '~tia' (edit current), 'default' (None).
+    '~' is the same as '-' and avoids `--` on the command line."""
+    t = s.strip().lower().replace("~", "-")
+    if t == "default":
+        return None
+    try:
+        return int(t, 0)
+    except ValueError:
+        pass
+    if t == "none":
+        return 0
+    if t == "all":
+        return sum(names.values())
+    mask = current if t[0] in "+-" else 0
+    for tok in t.replace("+", ",+").replace("-", ",-").split(","):
+        if not tok:
+            continue
+        op, name = (tok[0], tok[1:]) if tok[0] in "+-" else ("+", tok)
+        if name not in names:
+            raise ValueError(f"unknown calibration '{name}' (known: {', '.join(names)})")
+        mask = mask | names[name] if op == "+" else mask & ~names[name]
+    return mask
+
+
+def mask_names(mask, names):
+    return [n for n, b in names.items() if mask & b]
+
+
+def fmt_mask(mask, names):
+    return {"mask": f"0x{mask:05x}", "cals": mask_names(mask, names)}
+
+
+def track_status(dev, mask):
+    res = {}
+    for name, bit in TRACK_CALS.items():
+        if not mask & bit:
+            continue
+        _, w = dev.rpc.call("TRACK_CAL_STATUS", [bit])
+        d = {"error": w[0], "percent": w[1], "iterations": w[3], "updates": w[4], "pending": bool(w[5] & bit)}
+        d["self_check_irr_db" if "orx" in name else "metric"] = w[2]
+        res[name] = d
+    return res
+
+
 def cmd_cal(args, dev):
-    if args.op == "run":
-        dev.rpc.job("CAL_RUN", [parse_int(args.mask)], timeout=args.timeout)
-        args.op = "status"
-    if args.op == "status":
-        _, w = dev.rpc.call("CAL_STATUS")
-        out(args, {"init_cals_done": f"0x{w[0]:08x}", "init_cal_errors": f"0x{w[1]:08x}"})
-    elif args.op == "track":
+    """init-mask: init cals for the next init; run: one-shot (manual) init cals now; track: online tracking."""
+    op = args.op
+    if op == "names":
+        out(args, {"init": {n: f"0x{b:05x}" for n, b in INIT_CALS.items()},
+                   "track": {n: f"0x{b:02x}" for n, b in TRACK_CALS.items()}})
+        return
+    if op == "init-mask":
         if args.mask is not None:
-            dev.rpc.call("TRACK_CAL_ENABLE", [parse_int(args.mask)])
+            _, cur = dev.rpc.call("CAL_INIT_MASK_GET")
+            m = parse_mask(args.mask, INIT_CALS, cur[0])
+            dev.rpc.call("CAL_INIT_MASK_SET", [INIT_CALS_DEFAULT if m is None else m])
+        _, w = dev.rpc.call("CAL_INIT_MASK_GET")
+        out(args, fmt_mask(w[0], INIT_CALS))
+        return
+    if op == "run":
+        if args.mask is None:
+            raise ValueError("cal run needs a mask, e.g. txqec,txlolint,orxqec (see `cal names`)")
+        m = parse_mask(args.mask, INIT_CALS)
+        if m is None:
+            _, w = dev.rpc.call("CAL_INIT_MASK_GET")
+            m = w[0]
+        # Talise stops the radio for init cals; the firmware restores Tx / ORx afterwards
+        dev.rpc.job("CAL_RUN", [m], timeout=args.timeout)
+        op = "status"
+    if op == "status":
+        _, w = dev.rpc.call("CAL_STATUS")
+        _, im = dev.rpc.call("CAL_INIT_MASK_GET")
+        _, tm = dev.rpc.call("TRACK_CAL_GET")
+        out(args, {"init_cals_done": f"0x{w[0]:08x}", "init_cal_errors": f"0x{w[1]:08x}",
+                   "init_cals_done_names": mask_names(w[0], INIT_CALS),
+                   "init_cal_mask_next": f"0x{im[0]:05x}", "tracking_cals": f"0x{tm[0]:08x}",
+                   "tracking": track_status(dev, tm[0])})
+        return
+    if op == "track":
+        if args.mask is not None:
+            _, cur = dev.rpc.call("TRACK_CAL_GET")
+            m = parse_mask(args.mask, TRACK_CALS, cur[0])
+            dev.rpc.call("TRACK_CAL_ENABLE", [0xFC if m is None else m])
+        if args.window_ms:
+            # Tx QEC / Tx LOL tracking only runs while the ORx enable is low
+            for _ in range(args.windows):
+                dev.rpc.job("TRACK_CAL_RUN_WINDOW", [args.window_ms], timeout=args.timeout)
         _, w = dev.rpc.call("TRACK_CAL_GET")
-        out(args, {"tracking_cals": f"0x{w[0]:08x}"})
+        out(args, {"tracking_cals": f"0x{w[0]:08x}", "names": mask_names(w[0], TRACK_CALS),
+                   "status": track_status(dev, w[0])})
+
 
 
 def cmd_jesd(args, dev):
@@ -460,9 +553,14 @@ def build_parser():
     s.add_argument("chan", type=int, choices=[0, 1])
     s.add_argument("index", type=int, nargs="?")
     add("ranges", cmd_ranges, "gain / attenuation / LO ranges of the loaded profile")
-    s = add("cal", cmd_cal, "calibrations (masks are Talise bit masks)")
-    s.add_argument("op", choices=["run", "status", "track"])
+    s = add("cal", cmd_cal, "calibrations: init-mask (for next init), run (one-shot now), track (online), "
+            "status, names. Masks: hex or names joined by ',' (txqec,txlolint,orxqec), +name / ~name add to / "
+            "remove from the current mask, none, all, default")
+    s.add_argument("op", choices=["names", "init-mask", "run", "status", "track"])
     s.add_argument("mask", nargs="?")
+    s.add_argument("--window-ms", type=int, default=0,
+                   help="track: drop ORx enable for this long so Tx QEC / LOL tracking can run")
+    s.add_argument("--windows", type=int, default=1, help="track: number of ORx-off windows")
     s.add_argument("--timeout", type=float, default=120)
     s = add("jesd", cmd_jesd, "JESD204B link status and tests")
     s.add_argument("op", choices=["status", "prbs", "relink", "eyescan"])

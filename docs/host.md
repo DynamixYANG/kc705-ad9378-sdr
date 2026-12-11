@@ -184,10 +184,30 @@ kc705ctl burst readback cap.cs16
 
 `kc705ctl [--addr IP | --pcie /dev/xdma0] [--json] COMMAND`. Commands: `discover`, `info`, `status [--watch S]`,
 `reg read|write|dump`, `init [--profile]`, `reset`, `profile list|info|load`, `lo [FREQ] [--aux]`,
-`tx-atten CH [DB]`, `orx-gain CH [INDEX]`, `ranges`, `cal run|status|track`, `jesd status|prbs|relink|eyescan`,
+`tx-atten CH [DB]`, `orx-gain CH [INDEX]`, `ranges`, `cal names|init-mask|run|status|track` (see below), `jesd status|prbs|relink|eyescan`,
 `temp`, `clk status|select`, `gpio`, `transport`, `time get|set [--pps]`, `burst ...`.
 `status` reads `SYS.RADIO_STATE` directly, so it shows the bring-up step and error code even when the
 firmware does not answer RPC.
+
+### Calibration options (`kc705ctl cal`)
+
+Masks: hex, or Talise cal names joined by `,`; `+name` / `~name` add to / remove from the current mask;
+`none`, `all`, `default`. `kc705ctl cal names` lists them.
+
+```
+kc705ctl cal init-mask                       # init cals for the next init / profile load
+kc705ctl cal init-mask ~txlolint~txqec       # leave Tx LOL / QEC out of the next init
+kc705ctl cal init-mask default               # back to the use case default
+kc705ctl cal run txqec,txlolint,orxqec       # manual one-shot cal now (radio paused, then restored)
+kc705ctl cal track tx1qec,tx1lol,orx1qec     # online tracking on
+kc705ctl cal track --window-ms 2000 --windows 5   # ORx-off windows so Tx QEC / LOL tracking runs
+kc705ctl cal status                          # init cal result + per tracking cal error / % / metric / iterations
+kc705ctl cal track none                      # tracking off
+```
+
+RPC: CAL_INIT_MASK_SET / GET, CAL_RUN, CAL_STATUS, TRACK_CAL_ENABLE / GET, TRACK_CAL_STATUS,
+TRACK_CAL_RUN_WINDOW (`docs/regmap/rpc.yaml`). The real cfgd Talise backend is still to be written; the
+same steps are proven on the board with the jesd-bringup console (`docs/calibration.md`).
 
 ## Layout of libkc705 (reused by a future UHD driver)
 

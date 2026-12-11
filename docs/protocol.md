@@ -86,7 +86,7 @@ Opcodes and status codes: `docs/regmap/rpc.yaml`.
 5. Read `MBOX.RESP_BUF`: word 0 = `[31:16] seq, [15:0] status`, word 1 = number of reply words, then the reply.
 6. Release the lock (write 0) when finished with a sequence of calls.
 
-Long operations (INIT, PROFILE_LOAD, CAL_RUN, JESD_PRBS, JESD_RELINK, XCVR_EYESCAN) reply `JOB_STARTED`
+Long operations (INIT, PROFILE_LOAD, CAL_RUN, TRACK_CAL_RUN_WINDOW, JESD_PRBS, JESD_RELINK, XCVR_EYESCAN) reply `JOB_STARTED`
 with reply[0] = job id; poll `JOB_STATUS`. The bring-up step is also published in `SYS.RADIO_STATE`
 so `kc705ctl status` works even when the firmware is wedged.
 

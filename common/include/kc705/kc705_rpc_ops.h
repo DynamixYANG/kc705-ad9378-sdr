@@ -61,6 +61,10 @@
 #define KC705_OP_CAL_STATUS 0x0041u  /* args: -; reply: done_mask, error_mask */
 #define KC705_OP_TRACK_CAL_ENABLE 0x0042u  /* args: track_mask; reply: track_mask */
 #define KC705_OP_TRACK_CAL_GET 0x0043u  /* args: -; reply: track_mask */
+#define KC705_OP_CAL_INIT_MASK_SET 0x0044u  /* args: init_cal_mask; reply: init_cal_mask */
+#define KC705_OP_CAL_INIT_MASK_GET 0x0045u  /* args: -; reply: init_cal_mask */
+#define KC705_OP_TRACK_CAL_STATUS 0x0046u  /* args: track_cal; reply: error_code, percent_complete, metric, iter_count, update_count, pending_mask */
+#define KC705_OP_TRACK_CAL_RUN_WINDOW 0x0047u  /* args: ms; reply: -; job */
 #define KC705_OP_PROFILE_LIST 0x0050u  /* args: -; reply: count, names:str32[count] */
 #define KC705_OP_PROFILE_LOAD 0x0051u  /* args: name:str32; reply: -; job */
 #define KC705_OP_PROFILE_STORE 0x0052u  /* args: name:str32; reply: - */

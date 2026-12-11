@@ -82,18 +82,97 @@ static int clocks_up(void)
 	return 0;
 }
 
+
+/* ---- calibration settings (Talise User Guide v4.11, Table 70 init cals, taliseTrackingCalibrations_t) */
+#define DEFAULT_INIT_CALS (TAL_TX_BB_FILTER | TAL_ADC_TUNER | TAL_TIA_3DB_CORNER | TAL_DC_OFFSET | \
+			   TAL_FLASH_CAL | TAL_PATH_DELAY | TAL_TX_LO_LEAKAGE_INTERNAL | TAL_TX_QEC_INIT | \
+			   TAL_LOOPBACK_RX_LO_DELAY | TAL_LOOPBACK_RX_RX_QEC_INIT | TAL_ORX_QEC_INIT | \
+			   TAL_TX_DAC | TAL_ADC_STITCHING)
+static uint32_t init_cal_mask = DEFAULT_INIT_CALS;   /* used by init and by "cal" without argument */
+static uint32_t track_cal_mask;                      /* enabled after init cals (radio off) */
+static uint8_t dc_offset_mask = 0;
+static int radio_is_on;                   /* TALISE_setDigDcOffsetEn, ORx1 = 0x04 */
+
+static const struct { const char *name; uint32_t bit; } init_cal_names[] = {
+	{ "txbbf", TAL_TX_BB_FILTER }, { "adctuner", TAL_ADC_TUNER }, { "tia", TAL_TIA_3DB_CORNER },
+	{ "dcoffset", TAL_DC_OFFSET }, { "txattdelay", TAL_TX_ATTENUATION_DELAY }, { "flash", TAL_FLASH_CAL },
+	{ "pathdelay", TAL_PATH_DELAY }, { "txlolint", TAL_TX_LO_LEAKAGE_INTERNAL },
+	{ "txlolext", TAL_TX_LO_LEAKAGE_EXTERNAL }, { "txqec", TAL_TX_QEC_INIT },
+	{ "lbrxlodelay", TAL_LOOPBACK_RX_LO_DELAY }, { "lbrxqec", TAL_LOOPBACK_RX_RX_QEC_INIT },
+	{ "orxlodelay", TAL_ORX_LO_DELAY }, { "orxqec", TAL_ORX_QEC_INIT }, { "txdac", TAL_TX_DAC },
+	{ "adcstitch", TAL_ADC_STITCHING },
+};
+static const struct { const char *name; uint32_t bit; } track_cal_names[] = {
+	{ "orx1qec", TAL_TRACK_ORX1_QEC }, { "orx2qec", TAL_TRACK_ORX2_QEC }, { "tx1lol", TAL_TRACK_TX1_LOL },
+	{ "tx2lol", TAL_TRACK_TX2_LOL }, { "tx1qec", TAL_TRACK_TX1_QEC }, { "tx2qec", TAL_TRACK_TX2_QEC },
+};
+#define NNAMES(t) (sizeof(t) / sizeof((t)[0]))
+
+/* "0x1234", "default", "none", or names joined by ',' / '+' ("txqec,txlolext"); a leading '-' removes */
+static int parse_mask(const char *s, uint32_t cur, uint32_t dflt, int track, uint32_t *out)
+{
+	char tok[24];
+	uint32_t m = 0;
+	int add = 1;
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { *out = strtoul(s, NULL, 16); return 0; }
+	if (!strcmp(s, "default")) { *out = dflt; return 0; }
+	if (!strcmp(s, "none")) { *out = 0; return 0; }
+	if (s[0] == '+' || s[0] == '-') { m = cur; }
+	while (*s) {
+		unsigned n = 0, i, found = 0;
+		if (*s == ',' || *s == '+') { add = 1; s++; continue; }
+		if (*s == '-') { add = 0; s++; continue; }
+		while (*s && *s != ',' && *s != '+' && *s != '-' && n < sizeof tok - 1)
+			tok[n++] = *s++;
+		tok[n] = 0;
+		for (i = 0; i < (track ? NNAMES(track_cal_names) : NNAMES(init_cal_names)); i++) {
+			const char *nm = track ? track_cal_names[i].name : init_cal_names[i].name;
+			uint32_t b = track ? track_cal_names[i].bit : init_cal_names[i].bit;
+			if (!strcmp(tok, nm)) { m = add ? (m | b) : (m & ~b); found = 1; }
+		}
+		if (!found) { cprintf("unknown calibration '%s' (try calnames)\r\n", tok); return -1; }
+	}
+	*out = m;
+	return 0;
+}
+
+static void print_mask(uint32_t m, int track)
+{
+	unsigned i, n = track ? NNAMES(track_cal_names) : NNAMES(init_cal_names);
+	cprintf("0x%05x [", (unsigned)m);
+	for (i = 0; i < n; i++) {
+		uint32_t b = track ? track_cal_names[i].bit : init_cal_names[i].bit;
+		if (m & b)
+			cprintf(" %s", track ? track_cal_names[i].name : init_cal_names[i].name);
+	}
+	cprintf(" ]");
+}
+
+/* runs with the radio off; maps Tx1 onto the ORx path first so the external-loopback cals see Tx1 */
+static int run_init_cals(uint32_t mask)
+{
+	uint8_t err = 0, ecal = 0, ecode = 0;
+	uint32_t since = 0, last = 0, min = 0, r, t0 = ticks();
+	TALISE_setTxToOrxMapping(&talDevice, 1, TAL_MAP_TX1_ORX, TAL_MAP_NONE);
+	r = TALISE_runInitCals(&talDevice, mask);
+	if (!r)
+		r = TALISE_waitInitCals(&talDevice, 60000, &err);
+	TALISE_getInitCalStatus(&talDevice, &since, &last, &min, &ecal, &ecode);
+	cprintf("    init cals 0x%05x: %s, %u ms; last run 0x%05x, since power-up 0x%05x, err cal %u code %u\r\n",
+		(unsigned)mask, (r || err) ? "ERROR" : "done", (unsigned)((ticks() - t0) / (1000u * TICKS_PER_US)),
+		(unsigned)last, (unsigned)since, ecal, ecode);
+	return (r || err) ? -1 : 0;
+}
+
 static int talise_bringup(void)
 {
-	uint8_t pll = 0, mcs = 0, err = 0, rev = 0, framer = 0;
+	uint8_t pll = 0, mcs = 0, rev = 0, framer = 0;
 	uint16_t deframer = 0;
 	uint32_t api[4];
 	taliseArmVersionInfo_t arm;
-	uint32_t initCalMask = TAL_TX_BB_FILTER | TAL_ADC_TUNER | TAL_TIA_3DB_CORNER | TAL_DC_OFFSET |
-			       TAL_FLASH_CAL | TAL_PATH_DELAY | TAL_TX_LO_LEAKAGE_INTERNAL | TAL_TX_QEC_INIT |
-			       TAL_LOOPBACK_RX_LO_DELAY | TAL_LOOPBACK_RX_RX_QEC_INIT | TAL_ORX_QEC_INIT |
-			       TAL_TX_DAC | TAL_ADC_STITCHING;
 
 	talDevice.devHalInfo = &hal_dummy;
+	radio_is_on = 0;
 	cprintf("[3] AD9378: reset, TALISE_initialize (Tx 491.52 MSPS L=4, ORx1 491.52 MSPS L=2)\r\n");
 	CHECK(TALISE_openHw(&talDevice));
 	CHECK(TALISE_resetDevice(&talDevice));
@@ -131,13 +210,15 @@ static int talise_bringup(void)
 		(pll & 2) ? "locked" : "UNLOCKED", (pll & 4) ? "locked" : "UNLOCKED");
 	if ((pll & 0x07) != 0x07)
 		goto fail;
-	CHECK(TALISE_runInitCals(&talDevice, initCalMask));
-	CHECK(TALISE_waitInitCals(&talDevice, 20000, &err));
-	if (err) {
-		cprintf("  [WARN] init calibrations reported an error (flag %u); continuing to the link\r\n", err);
-	} else {
-		cprintf("    init calibrations done\r\n");
+	cprintf("    init cal mask "); print_mask(init_cal_mask, 0); cprintf("\r\n");
+	if (run_init_cals(init_cal_mask))
+		cprintf("  [WARN] init calibrations reported an error; continuing to the link\r\n");
+	if (track_cal_mask) {
+		uint32_t r = TALISE_enableTrackingCals(&talDevice, track_cal_mask);
+		cprintf("    tracking cals 0x%03x enabled%s\r\n", (unsigned)track_cal_mask, r ? " (API ERROR)" : "");
 	}
+	if (TALISE_setDigDcOffsetEn(&talDevice, dc_offset_mask))
+		cprintf("  [WARN] TALISE_setDigDcOffsetEn(0x%x) failed\r\n", dc_offset_mask);
 
 	cprintf("[7] JESD links: framer B (ORx), deframer A (Tx), SYSREF\r\n");
 	CHECK(TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 0));
@@ -186,12 +267,109 @@ static void radio_on(void)
 	r = TALISE_setTxAttenuation(&talDevice, TAL_TX1, tx_att_mdb);
 	r |= TALISE_setTxAttenuation(&talDevice, TAL_TX2, 41950);
 	r |= TALISE_setObsRxManualGain(&talDevice, TAL_ORX1, orx_gain);
-	r |= TALISE_setTxToOrxMapping(&talDevice, 0, TAL_MAP_TX1_ORX, TAL_MAP_NONE);
+	r |= TALISE_setTxToOrxMapping(&talDevice, 1, TAL_MAP_TX1_ORX, TAL_MAP_NONE);   /* Tx cals may use ORx */
 	r |= TALISE_radioOn(&talDevice);
+	radio_is_on = 1;
 	r |= TALISE_setRxTxEnable(&talDevice, TAL_ORX1_EN, TAL_TX1);
 	TALISE_getRadioState(&talDevice, &st);
 	cprintf("radio on (Tx1 atten %u mdB, ORx1 gain index %u): API %s, radio state 0x%08x\r\n",
 		tx_att_mdb, orx_gain, r ? "ERROR" : "ok", (unsigned)st);
+}
+
+
+/* ---- calibration commands: init cals and the tracking-cal mask need the radio off (ARM READY) */
+static int radio_pause(void)
+{
+	int was = radio_is_on;
+	if (was) {
+		TALISE_radioOff(&talDevice);
+		radio_is_on = 0;
+	}
+	return was;
+}
+
+static void radio_resume(int was)
+{
+	if (was)
+		radio_on();
+}
+
+static void cal_once(uint32_t mask)
+{
+	int was;
+	if (!talise_up) { cprintf("run init first\r\n"); return; }
+	was = radio_pause();
+	run_init_cals(mask);
+	radio_resume(was);
+}
+
+static void track_set(uint32_t mask)
+{
+	int was;
+	uint32_t r, en = 0;
+	track_cal_mask = mask;
+	if (!talise_up) return;
+	was = radio_pause();
+	r = TALISE_enableTrackingCals(&talDevice, mask);
+	radio_resume(was);
+	TALISE_getEnabledTrackingCals(&talDevice, &en);
+	cprintf("tracking cals requested 0x%03x, enabled 0x%03x%s\r\n", (unsigned)mask, (unsigned)en,
+		r ? " (API ERROR)" : "");
+}
+
+/* ORx enable low for ms: Tx QEC / LOL tracking only run while the ORx is not in use (UG p.113) */
+static void orx_window(uint32_t ms)
+{
+	if (!radio_is_on) { cprintf("radio is off\r\n"); return; }
+	TALISE_setRxTxEnable(&talDevice, TAL_RXOFF_EN, TAL_TX1);
+	delay_ms(ms);
+	TALISE_setRxTxEnable(&talDevice, TAL_ORX1_EN, TAL_TX1);
+	cprintf("ORx1 released for %u ms\r\n", (unsigned)ms);
+}
+
+static void cal_status(void)
+{
+	uint32_t since = 0, last = 0, min = 0, en = 0, pend = 0, st = 0;
+	uint8_t ecal = 0, ecode = 0, dco = 0;
+	taliseTxQecStatus_t q;
+	taliseTxLolStatus_t l;
+	taliseOrxQecStatus_t o;
+	if (!talise_up) { cprintf("run init first\r\n"); return; }
+	TALISE_getInitCalStatus(&talDevice, &since, &last, &min, &ecal, &ecode);
+	TALISE_getEnabledTrackingCals(&talDevice, &en);
+	TALISE_getPendingTrackingCals(&talDevice, &pend);
+	TALISE_getRadioState(&talDevice, &st);
+	TALISE_getDigDcOffsetEn(&talDevice, &dco);
+	cprintf("CALSTAT radio state 0x%x, ORx digital DC offset enable 0x%x\r\n", (unsigned)st, dco);
+	cprintf("  init cal mask (next init) "); print_mask(init_cal_mask, 0); cprintf("\r\n");
+	cprintf("  init cals last run 0x%05x, since power-up 0x%05x, minimum 0x%05x, error cal %u code %u\r\n",
+		(unsigned)last, (unsigned)since, (unsigned)min, ecal, ecode);
+	cprintf("  tracking enabled "); print_mask(en, 1); cprintf(", pending 0x%03x\r\n", (unsigned)pend);
+	memset(&q, 0, sizeof q); memset(&l, 0, sizeof l); memset(&o, 0, sizeof o);
+	if (!TALISE_getTxQecStatus(&talDevice, TAL_TX1, &q))
+		cprintf("  Tx1 QEC : err %u, %u%%, metric %u, iter %u, updates %u\r\n", (unsigned)q.errorCode,
+			(unsigned)q.percentComplete, (unsigned)q.correctionMetric, (unsigned)q.iterCount,
+			(unsigned)q.updateCount);
+	if (!TALISE_getTxLolStatus(&talDevice, TAL_TX1, &l))
+		cprintf("  Tx1 LOL : err %u, %u%%, metric %u, iter %u, updates %u\r\n", (unsigned)l.errorCode,
+			(unsigned)l.percentComplete, (unsigned)l.varianceMetric, (unsigned)l.iterCount,
+			(unsigned)l.updateCount);
+	if (!TALISE_getOrxQecStatus(&talDevice, TAL_ORX1, &o))
+		cprintf("  ORx1 QEC: err %u, %u%%, self-check IRR %u dB, iter %u, updates %u\r\n", (unsigned)o.errorCode,
+			(unsigned)o.percentComplete, (unsigned)o.selfcheckIrrDb, (unsigned)o.iterCount,
+			(unsigned)o.updateCount);
+}
+
+static void cal_names(void)
+{
+	unsigned i;
+	cprintf("init cals:");
+	for (i = 0; i < NNAMES(init_cal_names); i++)
+		cprintf(" %s=0x%x", init_cal_names[i].name, (unsigned)init_cal_names[i].bit);
+	cprintf("\r\ntracking cals:");
+	for (i = 0; i < NNAMES(track_cal_names); i++)
+		cprintf(" %s=0x%x", track_cal_names[i].name, (unsigned)track_cal_names[i].bit);
+	cprintf("\r\nmasks: hex, names joined by ',' (prefix +/- edits the current mask), 'default', 'none'\r\n");
 }
 
 /* complex tone on Tx1 (converters 0 = I, 1 = Q) from the TPL DDS; Tx2 silent */
@@ -362,6 +540,13 @@ static void help(void)
 		"  txatt <mdB>   Tx1 attenuation for radio (now %u)\r\n"
 		"  orxgain <n>   ORx1 manual gain index for radio (now %u)\r\n"
 		"  radio         radio on, Tx1 + ORx1 enabled\r\n"
+		"  calnames      calibration names and bits\r\n"
+		"  initcal [m]   init cal mask for init / cal (names or hex)\r\n"
+		"  cal [m]       run init cals now (radio off, run, radio back on)\r\n"
+		"  track [m]     tracking cals (tx1qec,tx1lol,orx1qec); applied now and after init\r\n"
+		"  calstat       init cal result, tracking state and Tx/ORx QEC/LOL status\r\n"
+		"  dcoff <hex>   ORx digital DC offset enable (ORx1 = 4)\r\n"
+		"  orxoff <ms>   release ORx1 so Tx tracking cals can run\r\n"
 		"  cw <kHz> <scale hex>  Tx1 DDS tone\r\n"
 		"  cap <bytes> [src]     ORx capture to DDR3 0x84000000 (src 0 JESD, 2 Tx loopback)\r\n",
 		(unsigned)(rf_lo_hz / 1000000u), tx_att_mdb, orx_gain);
@@ -446,6 +631,32 @@ int main(void)
 			cprintf("ORx1 gain index %u\r\n", orx_gain);
 		} else if (!strncmp(line, "align ", 6)) {
 			align_test(strtoul(line + 6, NULL, 10), 65536);
+		} else if (!strcmp(line, "calnames")) {
+			cal_names();
+		} else if (!strncmp(line, "initcal", 7)) {
+			uint32_t m;
+			if (line[7] == ' ' && !parse_mask(line + 8, init_cal_mask, DEFAULT_INIT_CALS, 0, &m))
+				init_cal_mask = m;
+			cprintf("init cal mask "); print_mask(init_cal_mask, 0); cprintf(" (used by init and cal)\r\n");
+		} else if (!strcmp(line, "cal") || !strncmp(line, "cal ", 4)) {
+			uint32_t m = init_cal_mask;
+			if (line[3] == ' ' && parse_mask(line + 4, init_cal_mask, DEFAULT_INIT_CALS, 0, &m))
+				continue;
+			cal_once(m);
+		} else if (!strncmp(line, "track", 5)) {
+			uint32_t m;
+			if (line[5] == ' ' && !parse_mask(line + 6, track_cal_mask, 0, 1, &m))
+				track_set(m);
+			cprintf("tracking mask "); print_mask(track_cal_mask, 1); cprintf("\r\n");
+		} else if (!strcmp(line, "calstat")) {
+			cal_status();
+		} else if (!strncmp(line, "dcoff ", 6)) {
+			dc_offset_mask = strtoul(line + 6, NULL, 16);
+			if (talise_up)
+				cprintf("ORx digital DC offset enable 0x%x: %s\r\n", dc_offset_mask,
+					TALISE_setDigDcOffsetEn(&talDevice, dc_offset_mask) ? "API ERROR" : "ok");
+		} else if (!strncmp(line, "orxoff ", 7)) {
+			orx_window(strtoul(line + 7, NULL, 10));
 		} else if (!strcmp(line, "txpwr")) {
 			tx_power();
 		} else if (!strcmp(line, "radio")) {

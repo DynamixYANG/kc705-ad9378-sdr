@@ -61,6 +61,9 @@ extern "C" {
 #define KC705_TRACK_TX1_QEC 0x40u
 #define KC705_TRACK_TX2_QEC 0x80u
 #define KC705_DEFAULT_TRACK_CALS 0xFCu
+#define KC705_TRACK_ALL 0xFCu
+/* CAL_INIT_MASK_SET value that restores the use case / built-in default */
+#define KC705_INIT_CALS_DEFAULT_REQ 0xFFFFFFFFu
 
 typedef struct {
     char name[32];
@@ -150,6 +153,13 @@ typedef struct kc705_radio_ops {
     const kc705_profile_t *(*profile_get)(void *ctx, unsigned index);
 
     void (*version)(void *ctx, uint32_t *api, uint32_t *arm, uint32_t *stream);
+
+    /* one tracking cal (single KC705_TRACK_* bit): out = error_code, percent_complete, metric, iter_count,
+     * update_count, pending_mask (TALISE_getTxQecStatus / getTxLolStatus / getOrxQecStatus,
+     * TALISE_getPendingTrackingCals). Real backend: firmware/jesd-bringup cal_status() shows the mapping. */
+    int (*track_cal_status)(void *ctx, uint32_t cal, uint32_t out[6]);
+    /* drop the ORx enable for ms so Tx QEC / Tx LOL tracking can run (user guide p.113), then restore it */
+    int (*track_window)(void *ctx, uint32_t ms);
 } kc705_radio_ops_t;
 
 #ifdef __cplusplus

@@ -162,6 +162,11 @@ static void job_advance(kc705_rpc_server_t *s)
         if (r) job_fail(s, KC705_STEP_LINK_CHECK, r);
         else s->job.state = KC705_JOB_DONE;
         return;
+    case KC705_JOBKIND_TRACK_WINDOW:
+        r = s->ops->track_window(s->radio, s->job.args[0]);
+        if (r) job_fail(s, KC705_STEP_TRACK_CALS, r);
+        else s->job.state = KC705_JOB_DONE;
+        return;
     case KC705_JOBKIND_ORX_SELECT:
         r = s->ops->orx_select(s->radio, s->job.args[0]);
         if (r) {
@@ -427,6 +432,13 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
         s->orx_input = c->a[0];
         put(c, start_job(s, KC705_JOBKIND_SEQUENCE, KC705_STEP_TALISE_INIT, KC705_STEP_TRACK_CALS, s->profile));
         return KC705_RPC_ST_JOB_STARTED;
+    case KC705_OP_CAL_INIT_MASK_SET:
+        /* used by the next INIT / PROFILE_LOAD; a USE_CASE_SET loads the use case's mask again */
+        if (!need_args(c, 1)) return KC705_RPC_ST_BAD_ARG;
+        s->init_cal_mask = c->a[0] == KC705_INIT_CALS_DEFAULT_REQ ? use_case(s)->init_cals : c->a[0];
+        put(c, s->init_cal_mask);
+        return KC705_RPC_ST_OK;
+    case KC705_OP_CAL_INIT_MASK_GET: put(c, s->init_cal_mask); return KC705_RPC_ST_OK;
     case KC705_OP_PROFILE_STORE: return KC705_RPC_ST_NOT_SUPPORTED;
     case KC705_OP_CLK_SELECT:
         if (!need_args(c, 1)) return KC705_RPC_ST_BAD_ARG;
@@ -455,6 +467,8 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
         case KC705_OP_CAL_STATUS:
         case KC705_OP_TRACK_CAL_ENABLE:
         case KC705_OP_TRACK_CAL_GET:
+        case KC705_OP_TRACK_CAL_STATUS:
+        case KC705_OP_TRACK_CAL_RUN_WINDOW:
         case KC705_OP_JESD_STATUS:
         case KC705_OP_JESD_PRBS:
         case KC705_OP_JESD_PRBS_RESULT:
@@ -538,6 +552,22 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
         }
         return result(c, r);
     case KC705_OP_TRACK_CAL_GET: put(c, s->track_mask); return KC705_RPC_ST_OK;
+    case KC705_OP_TRACK_CAL_STATUS: {
+        uint32_t v[6] = {0};
+        unsigned i;
+        if (!need_args(c, 1)) return KC705_RPC_ST_BAD_ARG;
+        r = o->track_cal_status(s->radio, c->a[0], v);
+        if (!r)
+            for (i = 0; i < 6; i++) put(c, v[i]);
+        return result(c, r);
+    }
+    case KC705_OP_TRACK_CAL_RUN_WINDOW:
+        if (!need_args(c, 1) || !c->a[0] || c->a[0] > 60000u) return KC705_RPC_ST_BAD_ARG;
+        if (!use_case(s)->cfg.orx_enable) return KC705_RPC_ST_NOT_SUPPORTED;
+        start_job(s, KC705_JOBKIND_TRACK_WINDOW, 0, 0, s->profile);
+        s->job.args[0] = c->a[0];
+        put(c, s->job.id);
+        return KC705_RPC_ST_JOB_STARTED;
     case KC705_OP_JESD_STATUS: {
         uint32_t js[5] = {0};
         unsigned i;

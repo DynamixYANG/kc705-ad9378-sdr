@@ -82,6 +82,10 @@ ops:
   - {name: CAL_STATUS,     code: 0x0041, reply: [done_mask, error_mask]}
   - {name: TRACK_CAL_ENABLE, code: 0x0042, args: [track_mask], reply: [track_mask]}
   - {name: TRACK_CAL_GET,  code: 0x0043, reply: [track_mask]}
+  - {name: CAL_INIT_MASK_SET, code: 0x0044, args: [init_cal_mask], reply: [init_cal_mask], desc: "Init cal mask for the next INIT / PROFILE_LOAD / USE_CASE_SET re-init; 0xFFFFFFFF = default. Allowed before INIT"}
+  - {name: CAL_INIT_MASK_GET, code: 0x0045, reply: [init_cal_mask]}
+  - {name: TRACK_CAL_STATUS, code: 0x0046, args: [track_cal], desc: "track_cal = one tracking cal bit (ORX1_QEC 0x04 ... TX2_QEC 0x80). metric: Tx QEC correction metric / ORx QEC self-check IRR in dB / Tx LOL correction metric", reply: [error_code, percent_complete, metric, iter_count, update_count, pending_mask]}
+  - {name: TRACK_CAL_RUN_WINDOW, code: 0x0047, args: [ms], desc: "Drop the ORx enable for ms so Tx tracking cals (Tx QEC / Tx LOL) can run, then enable ORx again", job: true}
   # profile
   - {name: PROFILE_LIST,   code: 0x0050, reply: [count, "names:str32[count]"]}
   - {name: PROFILE_LOAD,   code: 0x0051, args: [name:str32], job: true, desc: "Re-runs steps 2-8"}
