@@ -58,13 +58,12 @@ module hb_int #(
     for (i = 1; i < ML; i = i + 1) cd[i] <= cd[i-1];
   end
 
-  reg [31:0] pair_lo, pair_hi;
+  reg [31:0] pair_lo = 32'd0, pair_hi = 32'd0;
+  initial out_data = 0;
   reg        pair_new;
   always @(posedge clk) begin
     pair_new <= 1'b0;
-    if (rst) begin
-      pair_lo <= 32'd0; pair_hi <= 32'd0;
-    end else if (f_valid) begin
+    if (f_valid) begin   // no data reset (timing); f_valid is already gated by rst
       pair_lo <= f_data;
       pair_hi <= cd[ML-1];
       pair_new <= 1'b1;
@@ -82,7 +81,7 @@ module hb_int #(
       reg [31:0] hold;
       always @(posedge clk) begin
         out_valid <= 1'b0;
-        if (rst) begin second <= 1'b0; out_data <= 32'd0; end
+        if (rst) second <= 1'b0;
         else if (out_stb) begin
           out_valid <= 1'b1;
           if (!second) begin out_data <= pair_lo; hold <= pair_hi; second <= 1'b1; end

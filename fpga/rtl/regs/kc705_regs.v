@@ -312,6 +312,9 @@ module kc705_regs #(
   wire [11:0] roff = ar_addr[11:0];
 
   always @(posedge clk) rd_ram <= mbox_ram[roff[11:2]];
+  // read mux registered (timing): sampled in stage 1, together with the _HI latches below
+  reg  [31:0] rd_mux_q;
+  always @(posedge clk) rd_mux_q <= rd_mux;
 
   always @(*) begin
     rd_mux = 32'd0;
@@ -459,13 +462,15 @@ module kc705_regs #(
           s_axil_arready <= 1;
           rstage <= 2'd1;
         end
-        2'd1: rstage <= 2'd2;              // RAM read address registered
-        2'd2: begin
-          s_axil_rdata  <= (rblk == 4'h8 && roff < 12'hFF0) ? rd_ram : rd_mux;
-          s_axil_rvalid <= 1;
-          // reading a _LO latches the matching _HI
+        2'd1: begin                        // RAM read address and read mux registered
+          // reading a _LO latches the matching _HI (same clock as the LO value is sampled)
           if (rblk == 4'h2 && roff == `KC705_TIME_NOW_LO)      now_hi_l  <= time_now[63:32];
           if (rblk == 4'h2 && roff == `KC705_TIME_PPS_LAST_LO) ppsl_hi_l <= pps_last[63:32];
+          rstage <= 2'd2;
+        end
+        2'd2: begin
+          s_axil_rdata  <= (rblk == 4'h8 && roff < 12'hFF0) ? rd_ram : rd_mux_q;
+          s_axil_rvalid <= 1;
           rstage <= 2'd3;
         end
         2'd3: if (s_axil_rready) begin s_axil_rvalid <= 0; rstage <= 2'd0; end

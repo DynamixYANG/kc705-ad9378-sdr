@@ -69,7 +69,19 @@ module burst_engine #(
                    B_DRAIN = 3'd5, B_RB = 3'd6;
   reg  [2:0]  st;
   reg         done_l, err_l;
-  reg  [31:0] play_words, play_cnt, cap_words, cap_cnt, rb_cnt;
+  reg  [31:0] cap_words, rb_cnt;
+  // play / capture progress as down counters with registered non-zero flags (timing: the play ready
+  // fans out to the whole read FIFO, so it must not come from a 32-bit compare)
+  reg  [31:0] play_left, cap_left;
+  reg         play_nz, cap_nz, cap_first;
+  // play length = (tx_len / 16) * repeat, pipelined from the static configuration
+  reg  [31:0] pw_a = 32'd0, pw_b = 32'd0, play_words_c = 32'd0, prefill_c = 32'd0, prefill;
+  always @(posedge clk) begin
+    pw_a         <= tx_len >> 4;
+    pw_b         <= (tx_repeat == 0) ? 32'd1 : tx_repeat;
+    play_words_c <= pw_a * pw_b;
+    prefill_c    <= (tx_repeat == 0 || play_words_c > PREFILL_WORDS) ? PREFILL_WORDS : play_words_c;
+  end
   reg         play_inf, do_play, do_cap;
   reg  [31:0] wr_expect;
   reg  [1:0]  pad_left;
@@ -168,7 +180,7 @@ module burst_engine #(
   // ---------------- device-clock control ----------------
   assign load_mode     = (st == B_LOAD);
   assign s_load_tready = (st == B_LOAD) && wq_tready;
-  assign play_active   = (st == B_RUN) && do_play && (play_inf || play_cnt != play_words);
+  assign play_active   = (st == B_RUN) && do_play && (play_inf || play_nz);
   wire   play_take     = play_active && m_play_tready;
   assign rq_tready     = play_take ? 1'b1 : ((st == B_RB) && m_rb_room) || (st == B_IDLE);  // idle: drain
   wire   rd_quiet      = !rd_busy_d && !rq_tvalid && (cmd_dly == 12'd0);
@@ -176,13 +188,12 @@ module burst_engine #(
   assign rb_active     = (st == B_RB);
   assign m_rb_tdata    = rq_tdata;
   assign m_rb_tvalid   = (st == B_RB) && m_rb_room && rq_tvalid;
-  wire   cap_on        = (st == B_RUN) && do_cap && (cap_cnt != cap_words);
+  wire   cap_on        = (st == B_RUN) && do_cap && cap_nz;
   // ORx words reach the engine later than the time base (which is the DAC time of play data taken
   // now), so capture starts at the first word stamped at or after the RUN start time.
   reg  [63:0] cap_t0;
   wire   cap_take      = cap_on && s_cap_valid && (s_cap_time >= cap_t0);
   wire [31:0] rq_words = rq_depth_dev >> 4;
-  wire [31:0] prefill  = (play_inf || play_words > PREFILL_WORDS) ? PREFILL_WORDS : play_words;
 
   reg drain_load;                     // B_DRAIN after an upload (reported as LOADING, not RUNNING)
   assign status = {calib_d, 3'd0, (st == B_LOAD || st == B_LOADPAD || (st == B_DRAIN && drain_load)), err_l,
@@ -202,13 +213,16 @@ module burst_engine #(
         wq_tdata <= s_load_tdata; wq_tvalid <= 1; loaded_bytes <= loaded_bytes + 16;
       end
       if (cap_take) begin
-        if (cap_cnt == 0) cap_time <= s_cap_time;
-        cap_cnt <= cap_cnt + 1;
+        if (cap_first) cap_time <= s_cap_time;
+        cap_first <= 1'b0;
+        cap_left <= cap_left - 32'd1;
+        cap_nz   <= (cap_left != 32'd1);
         wq_tdata <= s_cap_data; wq_tvalid <= 1;
         if (!wq_tready) begin err_pulse <= 1; err_l <= 1; end
       end
       if (play_take) begin
-        play_cnt <= play_cnt + 1;
+        play_left <= play_left - 32'd1;
+        play_nz   <= (play_left != 32'd1);
         if (!rq_tvalid) begin err_pulse <= 1; err_l <= 1; end
       end
       if (abort) begin
@@ -225,10 +239,9 @@ module burst_engine #(
             arm_q <= 0;
             done_l <= 0; err_l <= 0;
             do_play <= mode[0]; do_cap <= mode[1];
-            play_words <= (tx_len >> 4) * ((tx_repeat == 0) ? 32'd1 : tx_repeat);
             play_inf <= (tx_repeat == 0);
-            play_cnt <= 0;
-            cap_words <= orx_len >> 4; cap_cnt <= 0;
+            cap_words <= orx_len >> 4; cap_left <= orx_len >> 4; cap_nz <= ((orx_len >> 4) != 0);
+            cap_first <= 1'b1;
             rd_base_d <= tx_base; rd_len_d <= tx_len; rd_rep_d <= tx_repeat;
             wr_base_d <= orx_base;
             if (mode[0]) rd_start_d <= 1;
@@ -258,6 +271,8 @@ module burst_engine #(
           end
         end
         B_ARMED: begin
+          // the pipelined play length settles while the prefetch is on its way (many clocks)
+          play_left <= play_words_c; play_nz <= (play_words_c != 0); prefill <= prefill_c;
           // wait for prefetch, then for the trigger time (the first RUN cycle has time_now == trig)
           // (FIFO depth excludes up to 16 words held in its output registers and width adapter)
           if ((!do_play || rq_words >= prefill || (rq_tvalid && rq_words + 32'd16 >= prefill)) &&
@@ -267,8 +282,9 @@ module burst_engine #(
           end
         end
         B_RUN: begin
-          if ((!do_play || (!play_inf && play_cnt + (play_take ? 1 : 0) >= play_words)) &&
-              (!do_cap || cap_cnt + (cap_take ? 1 : 0) >= cap_words)) begin
+          // both finish with this clock's word (or already have)
+          if ((!do_play || (!play_inf && !(play_take ? (play_left != 32'd1) : play_nz))) &&
+              (!do_cap || !(cap_take ? (cap_left != 32'd1) : cap_nz))) begin
             if (do_cap) begin
               wr_flush_d <= 1;
               wr_expect  <= {cap_words[27:0], 4'd0};

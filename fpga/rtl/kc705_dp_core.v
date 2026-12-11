@@ -217,19 +217,26 @@ module kc705_dp_core #(
   reg  [31:0] p_pkt_bytes;
   always @(posedge pkt_clk) p_pkt_bytes <= (p_xport_active == 2'd2) ? r_udp_payload : r_orx_pkt_bytes;
 
-  cdc_bits #(.W(32+64*4+2*7+3+32+3+32*5+32*11)) u_cfg_dev (.clk(dev_clk),
+  localparam CFG_W = 32+64*4+2*7+3+32+3+32*5+32*11;
+  wire [CFG_W-1:0] cfg_raw;
+  cdc_bits #(.W(CFG_W)) u_cfg_dev (.clk(dev_clk),
     .d({r_tx_interp, r_orx_decim, r_sample_rate, r_time_set, r_orx_start, r_orx_nsamp, r_b_trig,
         r_pps_src, r_tx_mask, r_orx_mask, r_orx_src, r_tdd_ctrl,
         r_tx_sc12, r_orx_sc12, r_orx_timed, p_pkt_bytes, r_b_mode,
         r_b_tx_base, r_b_tx_len, r_b_tx_rep, r_b_orx_base, r_b_orx_len,
         r_tdd_frame, r_tdd_tx_on, r_tdd_tx_off, r_tdd_orx_on, r_tdd_orx_off,
         r_tdd_pa_on, r_tdd_pa_off, r_tdd_lna_on, r_tdd_lna_off, r_tdd_gpio, r_tdd_pol}),
-    .q({d_tx_interp, d_orx_decim, d_sample_rate, d_time_set, d_orx_start, d_orx_nsamp, d_b_trig,
+    .q(cfg_raw));
+  // Static configuration: one more register after the synchroniser, replicated by synthesis so the
+  // ASYNC_REG flops (kept together) do not drive the whole dev_clk domain (timing).
+  (* max_fanout = 32 *) reg [CFG_W-1:0] cfg_q = {CFG_W{1'b0}};
+  always @(posedge dev_clk) cfg_q <= cfg_raw;
+  assign {d_tx_interp, d_orx_decim, d_sample_rate, d_time_set, d_orx_start, d_orx_nsamp, d_b_trig,
         d_pps_src, d_tx_mask, d_orx_mask, d_orx_src, d_tdd_ctrl,
         d_tx_sc12, d_orx_sc12, d_orx_timed, d_orx_pkt_bytes, d_b_mode,
         d_b_tx_base, d_b_tx_len, d_b_tx_rep, d_b_orx_base, d_b_orx_len,
         d_tdd_frame, d_tdd_tx_on, d_tdd_tx_off, d_tdd_orx_on, d_tdd_orx_off,
-        d_tdd_pa_on, d_tdd_pa_off, d_tdd_lna_on, d_tdd_lna_off, d_tdd_gpio, d_tdd_pol}));
+        d_tdd_pa_on, d_tdd_pa_off, d_tdd_lna_on, d_tdd_lna_off, d_tdd_gpio, d_tdd_pol} = cfg_q;
   cdc_bits #(.W(2)) u_en_dev (.clk(dev_clk), .d({r_tx_enable, r_orx_enable}), .q({d_tx_en_raw, d_orx_en_raw}));
 
   wire [8:0] d_cmd_raw;
@@ -277,8 +284,12 @@ module kc705_dp_core #(
   // DAC time of a word taken this cycle: iq_unpack register (2 ticks), or the interpolator latency
   // (tx_interp.v; measured in test_resample.py)
   reg  [63:0] time_out = 64'd0;   // time_now advances by 2 per clock, so this register equals time_now + lat
-  wire [63:0] tx_lat = (d_tx_interp == 2'd1) ? 64'd45 : (d_tx_interp == 2'd2) ? 64'd109 :
-                       (d_tx_interp == 2'd3) ? 64'd213 : 64'd2;
+  // Interpolated: the real delay is 47 / 111 / 215 ticks (tx_interp 45 / 109 / 213 + the dac_bus register)
+  // but words are pulled on a fixed cadence (every 2D or 4D ticks), so the release offset is rounded up
+  // to a multiple of the cadence: a word-aligned timestamp T then reaches the DAC at T-1 / T-1 / T-9
+  // (under one host sample).
+  wire [63:0] tx_lat = (d_tx_interp == 2'd1) ? 64'd49 : (d_tx_interp == 2'd2) ? 64'd112 :
+                       (d_tx_interp == 2'd3) ? 64'd224 : 64'd4;
   always @(posedge dev_clk) time_out <= time_now + tx_lat + 64'd2;
 
   // ================================================================ Tx path (pkt -> dev)
@@ -373,7 +384,10 @@ module kc705_dp_core #(
   tx_interp u_interp (.clk(dev_clk), .rst(dev_rst_q), .log2d(d_tx_interp), .chan_mask(d_tx_mask),
                       .time_now(time_now), .word(dac_src), .ready(up_ready_i), .bus(dac_bus_i));
   assign up_ready = (d_tx_interp != 2'd0) ? up_ready_i : up_ready_1;
-  assign dac_bus  = (d_tx_interp != 2'd0) ? dac_bus_i : dac_bus_1;
+  // registered before the DAC TPL (timing; counted in tx_lat)
+  reg  [127:0] dac_bus_q = 128'd0;
+  always @(posedge dev_clk) dac_bus_q <= (d_tx_interp != 2'd0) ? dac_bus_i : dac_bus_1;
+  assign dac_bus  = dac_bus_q;
   assign dac_data_0 = {dac_bus[79:64],   dac_bus[15:0]};    // I0
   assign dac_data_1 = {dac_bus[95:80],   dac_bus[31:16]};   // Q0
   assign dac_data_2 = {dac_bus[111:96],  dac_bus[47:32]};   // I1
