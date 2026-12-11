@@ -4,7 +4,8 @@
 //                   prefetch thread (PrefetchRx.hpp; args rx_bufs=N, default 32, rx_bufs=0 = no thread;
 //                   rx_rt_prio=1..99 SCHED_FIFO when permitted, default 50, 0 = normal; rx_cpu=N pins it)
 // Works with the driver in interrupt mode (MSI) or with `insmod xdma.ko poll_mode=1`.
-//   <dev>_h2c_0     Tx packets, one packet per write()
+//   <dev>_h2c_0     Tx packets, one packet per write, up to tx_inflight=N (default 16) queued on the H2C
+//                   engine via kernel AIO (AioWriter.hpp); tx_inflight=0 = one blocking write() at a time
 #include <fcntl.h>
 #include <glob.h>
 #include <poll.h>
@@ -19,8 +20,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 
+#include "AioWriter.hpp"
 #include "PacketFramer.hpp"
 #include "PrefetchRx.hpp"
 
@@ -163,14 +166,34 @@ private:
 
 class XdmaTxLink : public TxLink {
 public:
-    XdmaTxLink(const std::string &path, size_t maxPayload) : path_(path), maxPayload_(maxPayload)
+    // inflight > 0: up to that many writes queued on the H2C engine at once (AioWriter); 0, or a driver /
+    // kernel without AIO: one blocking write() per packet.
+    XdmaTxLink(const std::string &path, size_t maxPayload, size_t inflight) : path_(path), maxPayload_(maxPayload)
     {
         fd_ = ::open(path.c_str(), O_WRONLY);
         if (fd_ < 0) throw Error(sysErr("open", path));
+        if (inflight > 0) {
+            aio_ = std::make_unique<AioWriter>(fd_, KC705_PKT_HDR_BYTES + maxPayload, inflight);
+            if (!aio_->ok()) aio_.reset();
+        }
     }
-    ~XdmaTxLink() override { ::close(fd_); }
-    bool send(const uint8_t *pkt, size_t n, long) override
+    ~XdmaTxLink() override
     {
+        aio_.reset(); // waits (up to 2 s) for queued writes before the fd goes away
+        ::close(fd_);
+    }
+    bool send(const uint8_t *pkt, size_t n, long timeoutUs) override
+    {
+        if (aio_) {
+            bool unsupported = false;
+            try {
+                if (aio_->send(pkt, n, timeoutUs, &unsupported)) return true;
+            } catch (const std::exception &e) {
+                throw Error(path_ + ": " + e.what());
+            }
+            if (!unsupported) return false; // all writes still in flight: back-pressure
+            aio_.reset();                    // first submit refused: plain write() from now on
+        }
         // PCIe back-pressure: write() blocks until the H2C engine has taken the packet.
         ssize_t r = ::write(fd_, pkt, n);
         if (r < 0) {
@@ -181,11 +204,13 @@ public:
         return true;
     }
     size_t maxPayload() const override { return maxPayload_; }
+    bool async() const { return aio_ != nullptr; }
 
 private:
     std::string path_;
     size_t maxPayload_;
     int fd_;
+    std::unique_ptr<AioWriter> aio_;
 };
 
 class PcieTransport : public Transport {
@@ -208,6 +233,7 @@ public:
         rxBufs_ = size_t(argInt(args, "rx_bufs", 32));
         rxSched_.rtPriority = int(argInt(args, "rx_rt_prio", 50));
         rxSched_.cpu = int(argInt(args, "rx_cpu", -1));
+        txInflight_ = size_t(argInt(args, "tx_inflight", 16));
     }
     ~PcieTransport() override
     {
@@ -243,7 +269,7 @@ public:
     std::unique_ptr<TxLink> openTx(const StreamConfig &cfg) override
     {
         uint32_t align = kc705_payload_align(cfg.format);
-        return std::make_unique<XdmaTxLink>(dev_ + "_h2c_0", rxPayload_ / align * align);
+        return std::make_unique<XdmaTxLink>(dev_ + "_h2c_0", rxPayload_ / align * align, txInflight_);
     }
 
 private:
@@ -263,6 +289,7 @@ private:
     uint32_t rxPayload_;
     size_t rxBufs_;
     PrefetchSched rxSched_;
+    size_t txInflight_;
 };
 
 } // namespace

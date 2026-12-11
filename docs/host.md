@@ -38,6 +38,7 @@ To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
 | `rx_bufs` | 32 (default), `0` | PCIe: ORx reads kept in flight by a receive thread (0: read only inside readStream). Works with the XDMA driver in interrupt or `poll_mode=1` |
 | `rx_rt_prio` | 50 (default), 1-99, `0` | PCIe: SCHED_FIFO priority of the receive thread, used when permitted (root, CAP_SYS_NICE or an `rtprio` limit), otherwise normal scheduling with a one-line note on stderr |
 | `rx_cpu` | core number | PCIe: pin the receive thread to this CPU core (default: not pinned) |
+| `tx_inflight` | 16 (default), `0` | PCIe: Tx packets queued on the H2C DMA engine at once through kernel AIO, so the engine does not idle between packets (0, or a driver without AIO: one blocking write per packet). Measured on the board at x2: 16 in flight gives 0 underflows at 983 MB/s, one at a time 76-227 per 10 s |
 | `dma_payload` | 65504 (default) | PCIe: ORx payload bytes per packet, capped at 65504 (one 64 KB C2H descriptor) |
 | mock only: `realtime`, `speed`, `noise_dbfs`, `tone_dbfs`, `tone_hz`, `num_orx` | | Simulation knobs; mock defaults to the 1.92 MSPS `sim_1m92` profile in real time |
 
