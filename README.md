@@ -12,15 +12,12 @@ KC705 (XC7K325T) + AD9378-2 宽带发射/观测接收 SDR：FPGA 镜像、MicroB
 
 ### 0.1 代码在哪个分支
 
-| 分支 / PR | 内容 | 与 main 的关系 |
+| 分支 / PR | 内容 | 状态 |
 |---|---|---|
-| `main`（默认分支） | 早期整体方案：寄存器表、主机库、Soapy、仿真、FPGA 工程初版 | **落后**：最新代码都在 PR 2，还没合并 |
-| [PR 2](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/2) `claude/project-thread-asns9c`（头 `334430c`） | **当前主线**：AD9378-2 适配、use case、主机链路限速与 FPGA 半带变速、JESD 建链固件、时序收敛、ORx 512 KB FIFO、PCIe 收发线程、前面板 LED/LCD、Tx 256 KB FIFO、Tx 建链重试 | 比 main 多 30 个提交 |
-| [PR 1](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/1) `claude/project-thread-y100tg` | 独立的上板检测工程 `fpga/bringup/`（Si5324、SPI、LCD 等板级自检） | 基于旧 main，**未并入 PR 2**；合并前需要 rebase |
-| [PR 3](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/3)（草稿）`claude/project-thread-uduh7v` | BIST / 调试功能设计文档 | 基于 PR 2 的旧头（`69c56e3`），落后 PR 2 九个提交 |
-| 本 README 所在分支 `claude/project-thread-v98056` | 本文档 + `docs/handover/` | 基于 PR 2 头 `334430c` |
-
-建议合并顺序：PR 2 → main，然后 rebase PR 3（只有文档）和 PR 1。
+| `main`（默认分支） | **当前主线**：2026-12-11 已合并 PR 2（AD9378-2 适配、use case、链路限速与 FPGA 半带变速、JESD 建链固件、时序收敛、ORx 512 KB FIFO、PCIe 收发线程、前面板 LED/LCD、Tx 256 KB FIFO、Tx 建链重试），头 `1561e5c` | 最新 |
+| [PR 1](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/1) `claude/project-thread-y100tg` | 独立的上板检测工程 `fpga/bringup/`（Si5324、SPI、LCD 等板级自检） | 基于旧 main，与 main 可无冲突合并，但会和本 README 改动冲突（它在旧 README 目录表加了一行） |
+| [PR 3](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/3)（草稿）`claude/project-thread-uduh7v` | BIST / 调试功能设计文档 `docs/bist_debug_design.md` | 已改为以 main 为目标，可无冲突合并；内容与 `docs/handover/bist-debug-plan.md` 相同，合并时二选一 |
+| [PR 4](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/4) `claude/project-thread-v98056` | 本 README + `docs/handover/` | 以 main 为目标 |
 
 ### 0.2 已实现并在硬件上验证
 
