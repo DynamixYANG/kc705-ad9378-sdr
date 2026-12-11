@@ -51,6 +51,58 @@ static const char *defr_bits(uint16_t s)
 	return "";
 }
 
+/* ---- Tx link (deframer A): start, check, retry.
+ * Order: deframer off and blind to SYSREF; FPGA Tx link enabled (it sends /K/ once SYNC~ goes low);
+ * deframer on; deserializer PHY enable toggled (no-OS workaround, after the FPGA lanes run);
+ * only then SYSREF to the deframer, with a burst of continuous SYSREF to set the LMFC.
+ * A link is up when the FPGA core is in DATA with SYNC~ high and the deframer status, masked with
+ * 0xF7, reads 0x86 (valid checksum, frame sync, code group sync; no FS lost). */
+#define TX_LINK_RETRIES 5
+
+static int tx_link_ok(uint16_t *defr)
+{
+	uint32_t st = jesd_link_state(TX_JESD_BASE);
+	uint16_t d = 0;
+	TALISE_readDeframerStatus(&talDevice, TAL_DEFRAMER_A, &d);
+	if (defr)
+		*defr = d;
+	return (st & 3) == 3 && (st & 0x10) && (d & 0xF7) == 0x86;
+}
+
+/* attempt 0 = first start; returns 0 when the link is up */
+static int tx_link_start(int attempt)
+{
+	uint8_t phy;
+	uint16_t d = 0;
+	int i;
+	jesd_enable(TX_JESD_BASE, 0);
+	TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 0);
+	TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 0);
+	delay_ms(1);
+	jesd_enable(TX_JESD_BASE, 1);
+	TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 1);
+	ADIHAL_spiReadByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, &phy);
+	ADIHAL_spiWriteByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, phy & ~0x80);
+	ADIHAL_spiWriteByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, phy);
+	delay_ms(1);
+	TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 1);
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_ON);
+	delay_ms(10);
+	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_OFF);
+	/* the link needs a few multiframes after SYSREF; give it up to 100 ms */
+	for (i = 0; i < 20; i++) {
+		delay_ms(5);
+		if (tx_link_ok(&d)) {
+			if (attempt)
+				cprintf("    Tx link up on retry %d\r\n", attempt);
+			return 0;
+		}
+	}
+	cprintf("  [WARN] Tx link not up (attempt %d): FPGA state 0x%02x, deframer 0x%04x%s\r\n", attempt,
+		(unsigned)jesd_link_state(TX_JESD_BASE), d, (d & 0x10) ? " FS lost" : "");
+	return -1;
+}
+
 static int clocks_up(void)
 {
 	uint32_t id;
@@ -224,23 +276,15 @@ static int talise_bringup(void)
 	CHECK(TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 0));
 	CHECK(TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 1));
 	CHECK(TALISE_enableSysrefToFramer(&talDevice, TAL_FRAMER_B, 1));
-	CHECK(TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 0));
-	CHECK(TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 1));
-	CHECK(TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 1));
-
-	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_ON);
 	jesd_enable(ORX_JESD_BASE, 1);
-	jesd_enable(TX_JESD_BASE, 1);
-	{
-		/* as no-OS: toggle the deserializer PHY enable after the FPGA Tx link starts */
-		uint8_t phy;
-		ADIHAL_spiReadByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, &phy);
-		ADIHAL_spiWriteByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, phy & ~0x80);
-		ADIHAL_spiWriteByte(talDevice.devHalInfo, TALISE_ADDR_DES_PHY_GENERAL_CTL_1, phy);
+	if (tx_link_start(0)) {
+		/* 1 in ~5 inits the deframer reports FS lost while the FPGA waits for SYNC~: redo the Tx link */
+		int n;
+		for (n = 1; n <= TX_LINK_RETRIES && tx_link_start(n); n++)
+			;
+		if (n > TX_LINK_RETRIES)
+			cprintf("  [FAIL] Tx link did not come up after %d retries\r\n", TX_LINK_RETRIES);
 	}
-	delay_ms(10);
-	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_OFF);
-	delay_ms(100);
 	reg_wr(PANEL_BASE + PANEL_ERRORS, 0);   /* the (re)link itself latched TXJ/ORJ on the front panel */
 
 	TALISE_readDeframerStatus(&talDevice, TAL_DEFRAMER_A, &deframer);
@@ -556,21 +600,15 @@ static void help(void)
 
 static void relink(void)
 {
-	jesd_enable(TX_JESD_BASE, 0);
+	int n;
 	jesd_enable(ORX_JESD_BASE, 0);
 	TALISE_enableSysrefToFramer(&talDevice, TAL_FRAMER_B, 0);
 	TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 0);
 	TALISE_enableFramerLink(&talDevice, TAL_FRAMER_B, 1);
 	TALISE_enableSysrefToFramer(&talDevice, TAL_FRAMER_B, 1);
-	TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 0);
-	TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 0);
-	TALISE_enableDeframerLink(&talDevice, TAL_DEFRAMER_A, 1);
-	TALISE_enableSysrefToDeframer(&talDevice, TAL_DEFRAMER_A, 1);
-	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_ON);
 	jesd_enable(ORX_JESD_BASE, 1);
-	jesd_enable(TX_JESD_BASE, 1);
-	delay_ms(10);
-	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_OFF);
+	for (n = 0; n <= TX_LINK_RETRIES && tx_link_start(n); n++)
+		;
 	delay_ms(100);
 	reg_wr(PANEL_BASE + PANEL_ERRORS, 0);   /* the (re)link itself latched TXJ/ORJ on the front panel */
 	status(1);

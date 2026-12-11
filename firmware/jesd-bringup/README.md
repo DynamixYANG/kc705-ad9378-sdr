@@ -24,6 +24,12 @@ source /tools/Xilinx/Vitis/2023.2/settings64.sh
 xsct scripts/build_fw.tcl        # uses ../../fpga/projects/kc705_ad9378/ad9378_kc705.sdk/system_top.xsa
 ```
 
+Tx link start (`tx_link_start` in main.c): deframer off and SYSREF to it off, FPGA Tx link on,
+deframer on, deserializer PHY enable toggled, then SYSREF to the deframer and 10 ms of continuous
+SYSREF. The link counts as up when the FPGA core is in DATA with SYNC~ high and the deframer status
+& 0xF7 = 0x86. Otherwise the whole Tx sequence repeats, up to 5 times (about 1 in 5 inits needed it:
+deframer FS lost while the FPGA waited for SYNC~). `init` and `relink` both use it.
+
 Load: program `system_top.bit`, then `xsct` `dow build/jesd_bringup.elf; con` on the MicroBlaze (code runs
 from DDR3). Console commands: `status`, `init`, `relink`, `lo <MHz>`, `spilog 0|1`, `r`/`w` AD9378 registers.
 
