@@ -113,6 +113,8 @@ blocks:
       - {name: RX_PKTS,       offset: 0x40, access: ro, desc: "UDP packets received (all ports)"}
       - {name: TX_PKTS,       offset: 0x44, access: ro, desc: "UDP packets sent"}
       - {name: DROPS,         offset: 0x48, access: rc, desc: "UDP packets dropped (bad header, FIFO full)"}
+      - {name: C2H_LEVEL,     offset: 0x4C, access: ro, desc: "Bytes in the PCIe C2H clock-crossing FIFO (64 KB), between the ORx framer and the XDMA"}
+      - {name: C2H_HWM,       offset: 0x50, access: rc, desc: "Highest C2H_LEVEL since cleared (write any value: restarts from the current level)"}
 
   - name: TIME
     base: 0x00002000
@@ -198,13 +200,14 @@ blocks:
         fields:
           - {name: RUNNING,   bits: "0"}
           - {name: DONE,      bits: "1", desc: "Finite capture of NUM_SAMPS completed"}
-      - {name: OVERFLOWS,     offset: 0x14, access: rc, desc: "Samples lost because the FIFO was full (event count)"}
-      - {name: PKT_BYTES,     offset: 0x18, access: rw, reset: 65536, desc: "Payload bytes per ORx packet for PCIe (multiple of 16); UDP uses XPORT.UDP_PAYLOAD"}
+          - {name: OVF,       bits: "2", desc: "Sticky: a packet was dropped since OVERFLOWS was last cleared"}
+      - {name: OVERFLOWS,     offset: 0x14, access: rc, desc: "Packets dropped because the payload FIFO could not take a whole packet (seq still advances; the next kept packet has DISCONT)"}
+      - {name: PKT_BYTES,     offset: 0x18, access: rw, reset: 65504, desc: "Payload bytes per ORx packet for PCIe (multiple of 16; at most 65504, so header + payload fit one 64 KB XDMA C2H descriptor); UDP uses XPORT.UDP_PAYLOAD"}
       - {name: START_TIME_LO, offset: 0x1C, access: rw}
       - {name: START_TIME_HI, offset: 0x20, access: rw}
       - {name: NUM_SAMPS_LO,  offset: 0x24, access: rw, desc: "Samples per channel to capture, 0 = continuous"}
       - {name: NUM_SAMPS_HI,  offset: 0x28, access: rw}
-      - {name: FIFO_LEVEL,    offset: 0x2C, access: ro}
+      - {name: FIFO_LEVEL,    offset: 0x2C, access: ro, desc: "Bytes in the ORx payload FIFO (512 KB)"}
       - name: SRC
         offset: 0x30
         access: rw
@@ -219,6 +222,8 @@ blocks:
         desc: "Halfband decimation between the ADC and the host stream / DDR3 capture: host rate = SYS.SAMPLE_RATE / 2^LOG2. Needs one ORx slot (CHAN_MASK = 1). Timestamps stay in device ticks, corrected for filter delay; samples are 2^LOG2 ticks apart."
         fields:
           - {name: LOG2, bits: "1:0", desc: "0 off, 1 /2, 2 /4, 3 /8 (39-tap halfbands, alias rejection > 69 dB)"}
+      - {name: LOST_SAMPS,    offset: 0x38, access: rc, desc: "Samples per channel dropped with those packets (at the host rate)"}
+      - {name: FIFO_HWM,      offset: 0x3C, access: rc, desc: "Highest FIFO_LEVEL since cleared (write any value: restarts from the current level)"}
 
   - name: BURST
     base: 0x00005000
