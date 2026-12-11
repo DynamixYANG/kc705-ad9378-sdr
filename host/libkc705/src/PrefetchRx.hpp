@@ -38,6 +38,28 @@ struct PrefetchSched {
     int cpu = -1;
 };
 
+// Applies `s` to the calling thread; reports what took effect.
+inline void applyThreadSched(const PrefetchSched &s, bool *realtime, bool *pinned)
+{
+    bool rt = false, pin = false;
+    if (s.rtPriority > 0) {
+        sched_param sp{};
+        int lo = sched_get_priority_min(SCHED_FIFO), hi = sched_get_priority_max(SCHED_FIFO);
+        sp.sched_priority = s.rtPriority < lo ? lo : s.rtPriority > hi ? hi : s.rtPriority;
+        rt = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;   // EPERM: stay SCHED_OTHER
+    }
+#ifdef __linux__
+    if (s.cpu >= 0 && s.cpu < CPU_SETSIZE) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(s.cpu, &set);
+        pin = pthread_setaffinity_np(pthread_self(), sizeof(set), &set) == 0;
+    }
+#endif
+    if (realtime) *realtime = rt;
+    if (pinned) *pinned = pin;
+}
+
 struct PrefetchStats {
     uint64_t packets = 0;     // packets delivered to the consumer
     uint64_t readerWaits = 0; // times the reader found every buffer full (consumer too slow)
@@ -139,20 +161,7 @@ private:
     void applySched()
     {
         bool rt = false, pin = false;
-        if (sched_.rtPriority > 0) {
-            sched_param sp{};
-            int lo = sched_get_priority_min(SCHED_FIFO), hi = sched_get_priority_max(SCHED_FIFO);
-            sp.sched_priority = sched_.rtPriority < lo ? lo : sched_.rtPriority > hi ? hi : sched_.rtPriority;
-            rt = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;   // EPERM: stay SCHED_OTHER
-        }
-#ifdef __linux__
-        if (sched_.cpu >= 0 && sched_.cpu < CPU_SETSIZE) {
-            cpu_set_t set;
-            CPU_ZERO(&set);
-            CPU_SET(sched_.cpu, &set);
-            pin = pthread_setaffinity_np(pthread_self(), sizeof(set), &set) == 0;
-        }
-#endif
+        applyThreadSched(sched_, &rt, &pin);
         std::lock_guard<std::mutex> lk(mu_);
         stats_.realtime = rt;
         stats_.pinned = pin;

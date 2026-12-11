@@ -358,3 +358,38 @@ TEST(Pcie, TxLinkWritesPacketsInOrderWithAndWithoutInflight)
     std::remove((dev + "_user").c_str());
     rmdir(dir);
 }
+
+TEST(Pcie, TxSchedulingOptionsApplyToTheSendingThread)
+{
+    char dir[] = "/tmp/kc705pcieXXXXXX";
+    ASSERT_NE(mkdtemp(dir), nullptr);
+    std::string dev = std::string(dir) + "/xdma7";
+    {
+        std::vector<uint32_t> bar(0x20000 / 4, 0);
+        std::ofstream f(dev + "_user", std::ios::binary);
+        f.write(reinterpret_cast<const char *>(bar.data()), std::streamsize(bar.size() * 4));
+    }
+    std::string h2c = dev + "_h2c_0";
+    { std::ofstream(h2c, std::ios::binary); }
+    auto t = makePcieTransport({{"dev", dev}, {"tx_rt_prio", "10"}, {"tx_cpu", "0"}});
+    auto link = t->openTx(StreamConfig{});
+    int policy = -1, ncpu = -1;
+    std::thread th([&] {
+        std::vector<uint8_t> pkt = makePkt(0, 64, KC705_PKT_FLAG_SOB);
+        EXPECT_TRUE(link->send(pkt.data(), pkt.size(), 1000000));
+        sched_param sp{};
+        pthread_getschedparam(pthread_self(), &policy, &sp);
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        pthread_getaffinity_np(pthread_self(), sizeof(set), &set);
+        ncpu = CPU_COUNT(&set);
+    });
+    th.join();
+    EXPECT_TRUE(policy == SCHED_FIFO || policy == SCHED_OTHER);   // SCHED_OTHER where RT is not permitted
+    EXPECT_EQ(ncpu, 1);
+    link.reset();
+    t.reset();
+    std::remove(h2c.c_str());
+    std::remove((dev + "_user").c_str());
+    rmdir(dir);
+}

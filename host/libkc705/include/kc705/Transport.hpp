@@ -67,7 +67,8 @@ public:
 // Factories. Args keys:
 //   pcie: dev=/dev/xdma0 (prefix of the XDMA character devices), bar_size, dma_payload,
 //         rx_bufs (ORx packets read ahead by a thread, default 32; 0 = read in recv()),
-//         tx_inflight (Tx writes queued on the H2C engine at once, default 16; 0 = blocking write())
+//         tx_inflight (Tx writes queued on the H2C engine at once, default 16; 0 = blocking write()),
+//         tx_rt_prio / tx_cpu (SCHED_FIFO priority / CPU pin for the thread calling send(); off by default)
 //   sfp:  addr=192.168.10.2, ctrl_port, data_port, timeout_ms, retries
 //   mock: see sim/MockTransport.cpp
 std::unique_ptr<Transport> makePcieTransport(const Args &args);

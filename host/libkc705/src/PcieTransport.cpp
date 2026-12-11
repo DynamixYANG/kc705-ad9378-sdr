@@ -5,7 +5,8 @@
 //                   rx_rt_prio=1..99 SCHED_FIFO when permitted, default 50, 0 = normal; rx_cpu=N pins it)
 // Works with the driver in interrupt mode (MSI) or with `insmod xdma.ko poll_mode=1`.
 //   <dev>_h2c_0     Tx packets, one packet per write, up to tx_inflight=N (default 16) queued on the H2C
-//                   engine via kernel AIO (AioWriter.hpp); tx_inflight=0 = one blocking write() at a time
+//                   engine via kernel AIO (AioWriter.hpp); tx_inflight=0 = one blocking write() at a time;
+//                   tx_rt_prio / tx_cpu: SCHED_FIFO / pinning for the thread that sends (off by default)
 #include <fcntl.h>
 #include <glob.h>
 #include <poll.h>
@@ -168,7 +169,9 @@ class XdmaTxLink : public TxLink {
 public:
     // inflight > 0: up to that many writes queued on the H2C engine at once (AioWriter); 0, or a driver /
     // kernel without AIO: one blocking write() per packet.
-    XdmaTxLink(const std::string &path, size_t maxPayload, size_t inflight) : path_(path), maxPayload_(maxPayload)
+    // sched: applied to the thread that calls send(), on its first call (tx_rt_prio / tx_cpu; default off).
+    XdmaTxLink(const std::string &path, size_t maxPayload, size_t inflight, PrefetchSched sched = {})
+        : path_(path), maxPayload_(maxPayload), sched_(sched)
     {
         fd_ = ::open(path.c_str(), O_WRONLY);
         if (fd_ < 0) throw Error(sysErr("open", path));
@@ -184,6 +187,18 @@ public:
     }
     bool send(const uint8_t *pkt, size_t n, long timeoutUs) override
     {
+        if (!schedDone_) {
+            schedDone_ = true;
+            if (sched_.rtPriority > 0 || sched_.cpu >= 0) {
+                bool rt = false, pin = false;
+                applyThreadSched(sched_, &rt, &pin);
+                if (sched_.rtPriority > 0 && !rt)
+                    std::fprintf(stderr, "kc705: Tx sending thread runs without real-time priority (SCHED_FIFO "
+                                         "needs CAP_SYS_NICE or an rtprio limit)\n");
+                if (sched_.cpu >= 0 && !pin)
+                    std::fprintf(stderr, "kc705: could not pin the Tx sending thread to CPU %d\n", sched_.cpu);
+            }
+        }
         if (aio_) {
             bool unsupported = false;
             try {
@@ -211,6 +226,8 @@ private:
     size_t maxPayload_;
     int fd_;
     std::unique_ptr<AioWriter> aio_;
+    PrefetchSched sched_;
+    bool schedDone_ = false;
 };
 
 class PcieTransport : public Transport {
@@ -234,6 +251,8 @@ public:
         rxSched_.rtPriority = int(argInt(args, "rx_rt_prio", 50));
         rxSched_.cpu = int(argInt(args, "rx_cpu", -1));
         txInflight_ = size_t(argInt(args, "tx_inflight", 16));
+        txSched_.rtPriority = int(argInt(args, "tx_rt_prio", 0));
+        txSched_.cpu = int(argInt(args, "tx_cpu", -1));
     }
     ~PcieTransport() override
     {
@@ -269,7 +288,7 @@ public:
     std::unique_ptr<TxLink> openTx(const StreamConfig &cfg) override
     {
         uint32_t align = kc705_payload_align(cfg.format);
-        return std::make_unique<XdmaTxLink>(dev_ + "_h2c_0", rxPayload_ / align * align, txInflight_);
+        return std::make_unique<XdmaTxLink>(dev_ + "_h2c_0", rxPayload_ / align * align, txInflight_, txSched_);
     }
 
 private:
@@ -290,6 +309,7 @@ private:
     size_t rxBufs_;
     PrefetchSched rxSched_;
     size_t txInflight_;
+    PrefetchSched txSched_;
 };
 
 } // namespace
