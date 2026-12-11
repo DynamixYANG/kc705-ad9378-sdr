@@ -11,7 +11,8 @@
 #   - Each block's register at +0x00 is BLOCK_ID (RO): [31:16] two ASCII chars tag, [15:0] block version.
 #   - 64-bit values are a _LO / _HI pair. Reading _LO latches _HI, so read LO first, then HI.
 #     Writing _HI then _LO commits the 64-bit value on the _LO write.
-#   - access: ro (read only), rw (read/write), wo (write only, reads 0), rc (read, write any value to clear),
+#   - access: ro (read only), rw (read/write), wo (write only, reads 0), rc (counter: reads do not clear it;
+#     write any value to clear),
 #     w1p (write 1 to pulse; reads 0). Firmware-owned registers are rw from the MicroBlaze and
 #     should be treated as ro by hosts; they are marked owner: fw.
 #   - "reset" is the value after FPGA configuration.
@@ -163,7 +164,7 @@ blocks:
         fields:
           - {name: RUNNING,   bits: "0"}
           - {name: IN_BURST,  bits: "1", desc: "Between SOB and EOB"}
-      - {name: UNDERFLOWS,    offset: 0x14, access: rc, desc: "FIFO ran dry inside a burst"}
+      - {name: UNDERFLOWS,    offset: 0x14, access: rc, desc: "Times the Tx FIFO ran dry inside a burst: one count per dry spell, however long (not per clock). Accumulates; write any value to clear"}
       - {name: LATE,          offset: 0x18, access: rc, desc: "Packets dropped because their timestamp had passed"}
       - {name: EOB_ACKS,      offset: 0x1C, access: ro, desc: "Bursts completed (EOB sample sent to DAC)"}
       - {name: SEQ_ERRS,      offset: 0x20, access: rc, desc: "Sequence number gaps on received Tx packets"}

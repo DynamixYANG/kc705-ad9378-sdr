@@ -293,3 +293,68 @@ TEST(Prefetch, SchedulingOptionsApplyOrFallBack)
     std::vector<uint8_t> buf(100);
     EXPECT_EQ(rx.recv(buf.data(), buf.size(), 5000), 0u);
 }
+
+// ---- Tx writes kept in flight (AioWriter.hpp); a regular file stands in for <dev>_h2c_0 ----
+#include "AioWriter.hpp"
+
+namespace {
+std::vector<uint8_t> readAll(const std::string &path)
+{
+    std::ifstream f(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+}
+} // namespace
+
+TEST(Aio, QueuedWritesLandInOrder)
+{
+    char path[] = "/tmp/kc705aioXXXXXX";
+    int fd = mkstemp(path);
+    ASSERT_GE(fd, 0);
+    std::vector<uint8_t> want;
+    {
+        AioWriter w(fd, 4096, 8);
+        ASSERT_TRUE(w.ok());
+        for (uint32_t i = 0; i < 300; i++) {
+            std::vector<uint8_t> p(64 + (i * 37) % 4000);
+            for (size_t k = 0; k < p.size(); k++) p[k] = uint8_t(i + k);
+            ASSERT_TRUE(w.send(p.data(), p.size(), 1000000));
+            EXPECT_LE(w.inFlight(), 8u);
+            want.insert(want.end(), p.begin(), p.end());
+        }
+        EXPECT_TRUE(w.drain(1000000));
+        EXPECT_EQ(w.inFlight(), 0u);
+    }
+    ::close(fd);
+    EXPECT_EQ(readAll(path), want);
+    std::remove(path);
+}
+
+TEST(Pcie, TxLinkWritesPacketsInOrderWithAndWithoutInflight)
+{
+    char dir[] = "/tmp/kc705pcieXXXXXX";
+    ASSERT_NE(mkdtemp(dir), nullptr);
+    std::string dev = std::string(dir) + "/xdma7";
+    {
+        std::vector<uint32_t> bar(0x20000 / 4, 0);
+        std::ofstream f(dev + "_user", std::ios::binary);
+        f.write(reinterpret_cast<const char *>(bar.data()), std::streamsize(bar.size() * 4));
+    }
+    std::string h2c = dev + "_h2c_0";
+    for (const char *inflight : {"16", "0"}) {
+        { std::ofstream(h2c, std::ios::binary | std::ios::trunc); }
+        std::vector<uint8_t> want;
+        {
+            auto t = makePcieTransport({{"dev", dev}, {"tx_inflight", inflight}});
+            auto link = t->openTx(StreamConfig{});
+            for (uint32_t i = 0; i < 100; i++) {
+                std::vector<uint8_t> pkt = makePkt(i, 1024, i ? 0 : KC705_PKT_FLAG_SOB);
+                ASSERT_TRUE(link->send(pkt.data(), pkt.size(), 1000000));
+                want.insert(want.end(), pkt.begin(), pkt.end());
+            }
+        } // link closes: queued writes complete first
+        EXPECT_EQ(readAll(h2c), want) << "tx_inflight=" << inflight;
+    }
+    std::remove(h2c.c_str());
+    std::remove((dev + "_user").c_str());
+    rmdir(dir);
+}

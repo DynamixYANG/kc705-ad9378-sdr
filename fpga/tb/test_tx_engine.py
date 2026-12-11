@@ -149,6 +149,21 @@ async def underflow_counted(dut):
 
 
 @cocotb.test()
+async def underflow_counts_dry_spells_not_cycles(dut):
+    """Each time the FIFO runs dry inside a burst counts once, however many DAC clocks the gap lasts."""
+    env, src = await setup(dut)
+    pkts, exp = burst_packets(0, 2000, [32, 32, 32, 32])
+    src.send(pkts[0])
+    for p in pkts[1:]:
+        await ClockCycles(dut.clk, 1200)      # first wait covers the timed start; later ones are 1000+ dry clocks
+        src.send(p)
+    await ClockCycles(dut.clk, 400)
+    assert [w for _, w in env.out] == exp
+    assert env.counts["underflow"] == 3, env.counts
+    assert env.counts["eob"] == 1
+
+
+@cocotb.test()
 async def sc12_untimed_two_bursts_seqerr(dut):
     env, src = await setup(dut, sc12=True)
     p1, e1 = burst_packets(0, 0, [12, 24], sc12=True, timed=False)
