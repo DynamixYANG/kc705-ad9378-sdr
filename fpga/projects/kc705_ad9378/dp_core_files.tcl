@@ -14,7 +14,7 @@ proc dp_core_files {fpga} {
              ip_arb_mux arp arp_cache arp_eth_rx arp_eth_tx eth_arb_mux udp_checksum_gen_64} {
     lappend files $e/$n.v
   }
-  foreach n {axis_async_fifo axis_async_fifo_adapter axis_adapter axis_fifo arbiter priority_encoder
+  foreach n {axis_async_fifo axis_async_fifo_adapter axis_adapter axis_fifo axis_register arbiter priority_encoder
              axis_arb_mux sync_reset} {
     lappend files $a/$n.v
   }

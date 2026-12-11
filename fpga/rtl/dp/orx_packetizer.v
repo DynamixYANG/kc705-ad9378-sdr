@@ -75,11 +75,9 @@ module orx_packetizer #(
 
   // ---- slotting state ----
   reg  [31:0] w_in_pkt;       // input words in the open slot
-  reg  [31:0] slot_w;         // size of the open slot
   reg         slot_keep;
   reg  [63:0] slot_ts;
   reg         slot_discont;
-  reg  [63:0] words_total;
   reg  [63:0] ts_next;
   reg         ts_valid;
   reg  [31:0] seq;
@@ -95,19 +93,33 @@ module orx_packetizer #(
   wire        hdr_full_n;    // s_axis_tready of header FIFO
   wire [LW:0] free_words = FIFO_WORDS - pay_depth;
 
-  // ---- slot decisions for the current input word (combinational) ----
+  // ---- slot decisions for the current input word ----
+  // Everything on the path to the clock enables is a register or a short compare of registers
+  // (timing at 245.76 MHz): words left / words in the slot are down counters, the room check uses the
+  // full window size (precomputed in S_CFG) against a registered free-space count.
+  reg  [63:0] left;           // input words still to take in a finite capture (c_total - words taken)
+  reg  [31:0] slot_rem;       // words still to take in the open slot
+  reg  [31:0] len_next;       // payload bytes of the open slot after this word
+  reg  [31:0] c_bpw;          // payload bytes per input word: 16 (sc16) or 12 (sc12)
+  reg  [31:0] c_need;         // FIFO words a full slot needs, + 8
+  reg         c_win1;         // c_win == 1
+  reg         room_r = 1'b0, has_room_r = 1'b0;
+  always @(posedge clk) begin
+    room_r     <= {{(32-LW-1){1'b0}}, free_words} >= c_need;
+    has_room_r <= {{(32-LW-1){1'b0}}, free_words} >= win_max + 32'd16;
+  end
   wire        at_slot_start = (w_in_pkt == 32'd0);
-  wire [63:0] words_left    = c_total - words_total;
-  wire [31:0] this_w        = (c_total != 0 && words_left < {32'd0, c_win}) ? words_left[31:0] : c_win;
-  wire [31:0] this_wout     = c_sc12 ? ((this_w >> 2) * 3) : this_w;
-  wire        room          = ({{(32-LW-1){1'b0}}, free_words} >= this_wout + 32'd8) && hdr_full_n;
+  wire        left_lt_win   = (left[63:32] == 32'd0) && (left[31:0] < c_win);
+  wire [31:0] this_w        = (c_total != 0 && left_lt_win) ? left[31:0] : c_win;
+  wire        room          = room_r && hdr_full_n;
   wire        keep_now      = at_slot_start ? room : slot_keep;
-  assign has_room = ({{(32-LW-1){1'b0}}, free_words} >= win_max + 32'd16) && hdr_full_n;
+  assign has_room = has_room_r && hdr_full_n;
   wire        in_take_now   = keep_now;
   wire [31:0] w_next        = w_in_pkt + 32'd1;
-  wire        last_total    = (c_total != 0) && (words_total + 64'd1 == c_total);
+  wire        last_total    = (c_total != 0) && (left == 64'd1);
   wire        grp_end       = !c_sc12 || (w_in_pkt[1:0] == 2'd3);
-  wire        close_now     = (w_next == (at_slot_start ? this_w : slot_w)) || last_total || (stop_req && grp_end);
+  // a one-word slot closes on its first word: c_win == 1, or the capture's last word (last_total)
+  wire        close_now     = (at_slot_start ? c_win1 : (slot_rem == 32'd1)) || last_total || (stop_req && grp_end);
   wire        eob_now       = last_total || (stop_req && grp_end);
   wire        word_ok = (state == S_RUN) && s_valid && !(at_slot_start && (stop_req || !enable));
 
@@ -151,8 +163,11 @@ module orx_packetizer #(
           c_tpw   <= (two_ch ? 6'd2 : 6'd4) << tpw_log2;
           c_win   <= win_cfg;
           c_total <= (num_samps == 0) ? 64'd0 : tot_cfg;
+          left    <= (num_samps == 0) ? 64'd0 : tot_cfg;
+          c_bpw   <= fmt_sc12 ? 32'd12 : 32'd16;
+          c_need  <= (fmt_sc12 ? (win_cfg >> 2) * 32'd3 : win_cfg) + 32'd8;
+          c_win1  <= (win_cfg == 32'd1);
           w_in_pkt <= 32'd0;
-          words_total <= 64'd0;
           ts_valid <= 1'b0;
           seq <= 32'd0;
           sob_pending <= 1'b1;
@@ -180,7 +195,8 @@ module orx_packetizer #(
           end else if (s_valid) begin
             wd_cnt <= 16'd0;
             if (at_slot_start) begin
-              slot_w       <= this_w;
+              slot_rem     <= this_w - 32'd1;
+              len_next     <= c_bpw + c_bpw;
               slot_keep    <= room;
               slot_ts      <= ts_valid ? ts_next : s_time;
               slot_discont <= discont_pending;
@@ -191,7 +207,11 @@ module orx_packetizer #(
             end
             ts_next  <= (ts_valid ? ts_next : s_time) + {58'd0, c_tpw};
             ts_valid <= 1'b1;
-            words_total <= words_total + 64'd1;
+            if (c_total != 0) left <= left - 64'd1;
+            if (!at_slot_start) begin
+              slot_rem <= slot_rem - 32'd1;
+              len_next <= len_next + c_bpw;
+            end
             w_in_pkt <= w_next;
             if (close_now) begin
               w_in_pkt <= 32'd0;
@@ -206,7 +226,7 @@ module orx_packetizer #(
                 hdr_word <= {2'd0, c_sc12, c_mask,
                              (at_slot_start ? discont_pending : slot_discont), eob_now, sob_pending,
                              (at_slot_start ? (ts_valid ? ts_next : s_time) : slot_ts),
-                             (c_sc12 ? w_next * 32'd12 : w_next * 32'd16),
+                             (at_slot_start ? c_bpw : len_next),
                              seq};
                 sob_pending <= 1'b0;
                 any_sent <= 1'b1;

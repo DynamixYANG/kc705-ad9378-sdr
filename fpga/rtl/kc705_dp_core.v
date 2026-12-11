@@ -284,14 +284,24 @@ module kc705_dp_core #(
   // ================================================================ Tx path (pkt -> dev)
   wire [127:0] eng_rx_tdata;   // transport -> Tx engine
   wire         eng_rx_tvalid, eng_rx_tready, eng_rx_tlast;
+  // skid register between the transport and the Tx engine (pkt_clk timing: the engine's FIFO-full
+  // compare no longer reaches the transport's FIFO read enables)
+  wire [127:0] eng_q_tdata;
+  wire         eng_q_tvalid, eng_q_tready, eng_q_tlast;
+  axis_register #(.DATA_WIDTH(128), .KEEP_ENABLE(0), .LAST_ENABLE(1), .USER_ENABLE(0), .REG_TYPE(2)) u_eng_reg (
+    .clk(pkt_clk), .rst(pkt_rst),
+    .s_axis_tdata(eng_rx_tdata), .s_axis_tkeep(16'hFFFF), .s_axis_tvalid(eng_rx_tvalid), .s_axis_tready(eng_rx_tready),
+    .s_axis_tlast(eng_rx_tlast), .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
+    .m_axis_tdata(eng_q_tdata), .m_axis_tkeep(), .m_axis_tvalid(eng_q_tvalid), .m_axis_tready(eng_q_tready),
+    .m_axis_tlast(eng_q_tlast), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser());
   wire [127:0] tx_m_tdata, tx_ld_tdata;
   wire         tx_m_tready, tx_m_tvalid, tx_ld_tvalid, tx_ld_tready, tx_ld_tlast;
   wire         tx_in_burst, tx_uf_p, tx_late_p, tx_eob_p, tx_cons_p;
   wire         tx_seqerr_p, tx_bad_p;
   tx_engine #(.FIFO_WORDS(TX_FIFO_WORDS)) u_tx (
     .pkt_clk(pkt_clk), .pkt_rst(pkt_rst),
-    .s_axis_tdata(eng_rx_tdata), .s_axis_tvalid(eng_rx_tvalid), .s_axis_tready(eng_rx_tready),
-    .s_axis_tlast(eng_rx_tlast), .last_seq(p_tx_last_seq), .seqerr_pulse(tx_seqerr_p), .badpkt_pulse(tx_bad_p),
+    .s_axis_tdata(eng_q_tdata), .s_axis_tvalid(eng_q_tvalid), .s_axis_tready(eng_q_tready),
+    .s_axis_tlast(eng_q_tlast), .last_seq(p_tx_last_seq), .seqerr_pulse(tx_seqerr_p), .badpkt_pulse(tx_bad_p),
     .fifo_level_bytes(p_tx_level), .fifo_size_bytes(p_tx_size),
     .clk(dev_clk), .rst(dev_rst_q), .enable(tx_en), .fmt_sc12(d_tx_sc12), .load_mode(b_load_mode),
     .time_now(time_out), .m_axis_tdata(tx_m_tdata), .m_axis_tvalid(tx_m_tvalid), .m_axis_tready(tx_m_tready),

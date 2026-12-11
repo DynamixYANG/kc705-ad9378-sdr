@@ -96,9 +96,16 @@ module burst_dma #(
   // ================================================================ read engine
   reg  [31:0] r_addr, r_left_beats, r_reps_left;
   reg         r_infinite;
-  wire [8:0]  r_beats = burst_beats(r_addr, r_left_beats);
+  // next burst size, registered (timing): r_ok is low for the clock after r_addr / r_left_beats change
+  reg  [8:0]  r_beats = 9'd0;
+  reg         r_last = 1'b0, r_ok = 1'b0;
+  always @(posedge clk) begin
+    r_beats <= burst_beats(r_addr, r_left_beats);
+    r_last  <= (r_left_beats == {23'd0, burst_beats(r_addr, r_left_beats)});
+  end
   reg  [15:0] r_outstanding;             // beats requested but not yet returned
-  wire        r_issue = rd_busy && !m_axi_arvalid && (r_left_beats != 0) && (rd_room >= r_outstanding + r_beats);
+  wire        r_issue = rd_busy && r_ok && !m_axi_arvalid && (r_left_beats != 0) && (rd_room >= r_outstanding + r_beats);
+  always @(posedge clk) r_ok <= !(rst || rd_start || rd_stop || r_issue);
   wire        r_ret   = m_axi_rvalid && m_axi_rready;
 
   assign m_axi_rready  = 1'b1;          // room was reserved by the credit counter
@@ -139,7 +146,7 @@ module burst_dma #(
         m_axi_araddr  <= r_addr[AW-1:0];
         m_axi_arlen   <= r_beats - 1;
         m_axi_arvalid <= 1;
-        if (r_left_beats == r_beats) begin
+        if (r_last) begin
           // end of one pass over the region
           if (r_infinite || r_reps_left > 1) begin
             r_addr       <= rd_base;
@@ -168,9 +175,17 @@ module burst_dma #(
   reg  [3:0]  len_wp, len_rp;
   // FIFO depth excludes words already in its output registers: at the tail (flushing) send what is valid
   wire [15:0] w_avail = (s_axis_avail == 0 && s_axis_tvalid && w_flushing) ? 16'd1 : s_axis_avail;
-  wire [8:0]  w_can = burst_beats(w_addr, {16'd0, w_avail});
-  wire        w_full_burst = (w_can == MAX_BEATS) || (w_can == burst_beats(w_addr, 32'hFFFF));
-  wire        w_issue = !w_active && !m_axi_awvalid && (w_avail != 0) &&
+  // burst size from registers (timing). The FIFO level only grows while no burst is active, so a
+  // one-clock-old w_can is never too large; w_ok skips the clock after w_addr changes or a FIFO read.
+  reg  [8:0]  w_can = 9'd0;
+  reg         w_full_burst = 1'b0, w_nz = 1'b0, w_ok = 1'b0;
+  always @(posedge clk) begin
+    w_can        <= burst_beats(w_addr, {16'd0, w_avail});
+    w_full_burst <= (burst_beats(w_addr, {16'd0, w_avail}) == MAX_BEATS) ||
+                    (burst_beats(w_addr, {16'd0, w_avail}) == burst_beats(w_addr, 32'hFFFF));
+    w_nz         <= (w_avail != 0);
+  end
+  wire        w_issue = w_ok && !w_active && !m_axi_awvalid && w_nz &&
                         (w_full_burst || w_flushing) && (w_bursts_out < 8);
 
   // W channel through a 2-entry skid buffer: wvalid / wdata / wlast come from registers and wready
@@ -204,6 +219,7 @@ module burst_dma #(
   assign m_axi_bready = 1'b1;
   assign wr_idle = !w_active && !m_axi_awvalid && (w_bursts_out == 0) && (w_avail == 0) && !wo_v && !wsp_v;
 
+  always @(posedge clk) w_ok <= !(rst || wr_start || w_issue || w_in_fire);   // no stale level after a read
   always @(posedge clk) begin
     if (rst) begin
       m_axi_awvalid <= 0; w_active <= 0; w_bursts_out <= 0; wr_bytes <= 0; w_flushing <= 0;

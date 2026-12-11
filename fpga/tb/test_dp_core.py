@@ -306,7 +306,7 @@ def test_dp_core():
            "eth_axis_tx", "udp_complete_64", "udp_64", "udp_ip_rx_64", "udp_ip_tx_64", "ip_complete_64", "ip_64",
            "ip_eth_rx_64", "ip_eth_tx_64", "ip_arb_mux", "arp", "arp_cache", "arp_eth_rx", "arp_eth_tx",
            "eth_arb_mux", "udp_checksum_gen_64"]
-    axis = ["axis_async_fifo", "axis_async_fifo_adapter", "axis_adapter", "axis_fifo", "arbiter",
+    axis = ["axis_async_fifo", "axis_async_fifo_adapter", "axis_adapter", "axis_fifo", "axis_register", "arbiter",
             "priority_encoder", "axis_arb_mux", "sync_reset"]
     rtl = ["kc705_dp_core.v", "regs/kc705_regs.v", "common/cdc.v", "dp/orx_packetizer.v", "dp/tx_engine.v",
            "dp/sc12_pack.v", "dp/sc12_unpack.v", "dp/timekeeper.v", "dp/tdd_ctrl.v", "dp/credit_gen.v",
