@@ -244,10 +244,12 @@ static void align_test(uint32_t log2, uint32_t cap_bytes)
 	uint32_t st = 0, t;
 	for (t = 0; t < WAVE_SAMPS; t++)
 		w[t] = 0;
-	/* marker: a 16-sample complex burst at host samples 64..79 (I = +12000, Q = -12000 alternating sign) */
-	for (t = 64; t < 80; t++)
-		w[t] = ((uint32_t)(uint16_t)(int16_t)((t & 1) ? 12000 : -12000) << 16) |
-		       (uint16_t)(int16_t)((t & 1) ? -12000 : 12000);
+	/* marker: triangular low-frequency pulse centred on host sample 64 (I = +, Q = -), 15 samples wide,
+	   so the halfbands pass it and its centroid stays at 64 if the filter delay is compensated */
+	for (t = 57; t <= 71; t++) {
+		int32_t a = 16000 - 2000 * (int32_t)(t > 64 ? t - 64 : 64 - t);
+		w[t] = ((uint32_t)(uint16_t)(int16_t)(-a) << 16) | (uint16_t)(int16_t)a;
+	}
 	Xil_DCacheFlushRange((UINTPTR)w, WAVE_SAMPS * 4);
 	reg_wr(DP_BURST_BASE + 0x04, 2);
 	reg_wr(DP_BURST_BASE + 0x04, 0);
@@ -270,7 +272,7 @@ static void align_test(uint32_t log2, uint32_t cap_bytes)
 			break;
 		delay_ms(1);
 	}
-	cprintf("ALIGN log2 %u: %s, status 0x%03x, errors %u (marker written at host sample 64)\r\n", (unsigned)log2,
+	cprintf("ALIGN log2 %u: %s, status 0x%03x, errors %u (marker centred on host sample 64)\r\n", (unsigned)log2,
 		(st & 4) ? "DONE" : "TIMEOUT", (unsigned)st, (unsigned)reg_rd(DP_BURST_BASE + 0x2C));
 	reg_wr(DP_TX_BASE + 0x30, 0);
 	reg_wr(DP_ORX_BASE + 0x34, 0);
