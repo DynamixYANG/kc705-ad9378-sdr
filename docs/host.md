@@ -35,6 +35,10 @@ To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
 | `clock_source` | `internal`, `external` | 10 MHz reference |
 | `time_source` | `internal`, `pps` | PPS for timestamps |
 | `force` | `1` | Open even if the other transport is streaming |
+| `rx_bufs` | 32 (default), `0` | PCIe: ORx reads kept in flight by a receive thread (0: read only inside readStream). Works with the XDMA driver in interrupt or `poll_mode=1` |
+| `rx_rt_prio` | 50 (default), 1-99, `0` | PCIe: SCHED_FIFO priority of the receive thread, used when permitted (root, CAP_SYS_NICE or an `rtprio` limit), otherwise normal scheduling with a one-line note on stderr |
+| `rx_cpu` | core number | PCIe: pin the receive thread to this CPU core (default: not pinned) |
+| `dma_payload` | 65504 (default) | PCIe: ORx payload bytes per packet, capped at 65504 (one 64 KB C2H descriptor) |
 | mock only: `realtime`, `speed`, `noise_dbfs`, `tone_dbfs`, `tone_hz`, `num_orx` | | Simulation knobs; mock defaults to the 1.92 MSPS `sim_1m92` profile in real time |
 
 TX channels 0/1 are Tx1/Tx2. There is **one RX channel**: the AD9378-2 has two ORx inputs but only one
@@ -124,6 +128,23 @@ them with the streams stopped (Soapy refuses a rate change while a stream is ope
 
 Tx and ORx share the RF PLL, so tuning one direction tunes both (except in `fdd_2t1r_split`, where RX
 tunes the AUX LO). Sample rate sets the FPGA factor, or selects a profile (and re-links JESD) when needed. TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.
+
+### ORx buffering and overflow indicators
+
+When the host does not take ORx data fast enough, samples queue in the FPGA, then whole packets are dropped:
+
+| Where | Size | Level / high-water mark |
+|---|---|---|
+| ORx payload FIFO (device clock → packet clock) | 512 KB (7 packets of 64 KB) | `ORX.FIFO_LEVEL`, `ORX.FIFO_HWM` |
+| PCIe C2H FIFO (packet clock → XDMA) | 64 KB | `XPORT.C2H_LEVEL`, `XPORT.C2H_HWM` |
+| Host: libkc705 receive thread | `rx_bufs` x 64 KB (2 MB) | |
+
+At each packet start the FPGA checks that the payload FIFO can take the whole packet; if not, the packet
+is dropped: `seq` still advances, the next kept packet has `DISCONT` (readStream returns
+SOAPY_SDR_OVERFLOW), `ORX.OVERFLOWS` counts dropped packets, `ORX.LOST_SAMPS` the samples per channel in
+them, and `ORX.STATUS.OVF` stays set until `ORX.OVERFLOWS` is cleared. The high-water marks restart from
+the current level when written. A DDR3 ring buffer in front of the C2H FIFO (seconds of buffering) is
+planned.
 
 ## Try it without hardware
 
