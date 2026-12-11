@@ -39,6 +39,7 @@ To use the module without installing: `export SOAPY_SDR_PLUGIN_PATH=$PWD/build`.
 | `rx_rt_prio` | 50 (default), 1-99, `0` | PCIe: SCHED_FIFO priority of the receive thread, used when permitted (root, CAP_SYS_NICE or an `rtprio` limit), otherwise normal scheduling with a one-line note on stderr |
 | `rx_cpu` | core number | PCIe: pin the receive thread to this CPU core (default: not pinned) |
 | `tx_inflight` | 16 (default), `0` | PCIe: Tx packets queued on the H2C DMA engine at once through kernel AIO, so the engine does not idle between packets (0, or a driver without AIO: one blocking write per packet). Measured on the board at x2: 16 in flight gives 0 underflows at 983 MB/s, one at a time 76-227 per 10 s |
+| `tx_rt_prio`, `tx_cpu` | 0 / not pinned (default) | PCIe: SCHED_FIFO priority (1-99) and CPU core applied to the application thread that calls writeStream, on its first send. Off by default because it changes the caller's own thread; falls back to normal scheduling with a note on stderr |
 | `dma_payload` | 65504 (default) | PCIe: ORx payload bytes per packet, capped at 65504 (one 64 KB C2H descriptor) |
 | mock only: `realtime`, `speed`, `noise_dbfs`, `tone_dbfs`, `tone_hz`, `num_orx` | | Simulation knobs; mock defaults to the 1.92 MSPS `sim_1m92` profile in real time |
 
