@@ -24,7 +24,7 @@ module kc705_dp_core #(
   parameter [31:0] DDR_BASE     = 32'h0000_0000,   // AXI address of burst offset 0
   parameter [31:0] AXI_WINDOW   = 32'h7C00_0000,   // where the host register window sits on the AXI map
   parameter        TX_FIFO_WORDS  = 8192,
-  parameter        ORX_FIFO_WORDS = 8192,
+  parameter        ORX_FIFO_WORDS = 32768,   // 512 KB: 7 packets of 64 KB (a slot needs room for a whole packet)
   parameter        BURST_FIFO_BYTES = 32768,
   parameter        CREDIT_KEEPALIVE = 250000,
   parameter        LOAD_QUIET = 64                  // dev cycles of no load data before LOAD_DONE acts
@@ -157,7 +157,7 @@ module kc705_dp_core #(
   wire        p_tx_seqerr;
   wire [31:0] p_tx_level, p_tx_size, p_tx_last_seq;
   wire        p_orx_running, p_orx_done;
-  wire [31:0] p_orx_ovf, p_orx_level;
+  wire [31:0] p_orx_ovf, p_orx_level, p_orx_lost, p_c2h_level;
   wire [8:0]  p_b_status;
   wire [31:0] p_b_errors, p_b_loaded;
 
@@ -187,6 +187,7 @@ module kc705_dp_core #(
     .orx_chan_mask(r_orx_mask), .orx_sc12(r_orx_sc12), .orx_running(p_orx_running),
     .orx_done(p_orx_done), .orx_overflows(p_orx_ovf), .orx_pkt_bytes(r_orx_pkt_bytes),
     .orx_start_time(r_orx_start), .orx_num_samps(r_orx_nsamp), .orx_fifo_level(p_orx_level),
+    .orx_lost_samps(p_orx_lost), .c2h_level(p_c2h_level),
     .orx_src(r_orx_src), .tx_interp(r_tx_interp), .orx_decim(r_orx_decim),
     .burst_arm(r_b_arm), .burst_abort(r_b_abort), .burst_load(r_b_load), .burst_load_done(r_b_load_done),
     .burst_readback(r_b_readback), .burst_mode(r_b_mode), .burst_tx_base(r_b_tx_base),
@@ -442,6 +443,7 @@ module kc705_dp_core #(
   // DDR3 readback (BURST.CTRL.READBACK, or ORX.SRC = 3 for the same data) borrows the packetizer:
   // the capture is replayed as a finite stream stamped from the capture start time, with EOB.
   wire        pz_done, pz_running, pz_room, pz_ovf_p;
+  wire [31:0] pz_lost;
   reg         rb_en;
   wire [31:0] rb_words = d_b_orx_len >> 4;
   wire [63:0] rb_samps = one_ch ? {30'd0, rb_words, 2'b00} : {31'd0, rb_words, 1'b0};   // host samples
@@ -464,7 +466,7 @@ module kc705_dp_core #(
     .s_time(rb_en ? b_cap_time : pk_t_r),
     .s_data(rb_en ? b_rb_tdata : pk_data_r), .s_valid(rb_en ? b_rb_tvalid : pk_valid_r),
     .m_axis_tdata(pz_m_tdata), .m_axis_tvalid(pz_m_tvalid), .m_axis_tready(pz_m_tready),
-    .m_axis_tlast(pz_m_tlast), .running(pz_running), .done(pz_done), .ovf_pulse(pz_ovf_p),
+    .m_axis_tlast(pz_m_tlast), .running(pz_running), .done(pz_done), .ovf_pulse(pz_ovf_p), .lost_samps(pz_lost),
     .fifo_level_bytes(pz_level), .has_room(pz_room));
 
   // ================================================================ TDD (dev_clk)
@@ -484,6 +486,7 @@ module kc705_dp_core #(
   cdc_count #(.W(32)) u_n_uf  (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(tx_uf_p),   .dst_clk(pkt_clk), .dst_count(p_tx_underflows));
   cdc_count #(.W(32)) u_n_lt  (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(tx_late_p), .dst_clk(pkt_clk), .dst_count(p_tx_late));
   cdc_count #(.W(32)) u_n_eob (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(tx_eob_p),  .dst_clk(pkt_clk), .dst_count(p_tx_eob));
+  cdc_snapshot #(.W(32)) u_n_lost (.src_clk(dev_clk), .d(pz_lost), .dst_clk(pkt_clk), .q(p_orx_lost));
   cdc_count #(.W(32)) u_n_ovf (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(pz_ovf_p),  .dst_clk(pkt_clk), .dst_count(p_orx_ovf));
   cdc_count #(.W(32)) u_n_be  (.src_clk(dev_clk), .src_rst(dev_rst_q), .src_pulse(b_err_p),   .dst_clk(pkt_clk), .dst_count(p_b_errors));
   // Tx packets consumed (credit pacing): count in dev, react to count changes in pkt
@@ -553,6 +556,7 @@ module kc705_dp_core #(
     .sfp_tx_tlast(sfp_tx_tlast));
 
   // ================================================================ PCIe stream clock crossing
+  wire [12:0] c2h_depth;
   axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(128), .KEEP_ENABLE(0), .LAST_ENABLE(1), .USER_ENABLE(0),
                     .FRAME_FIFO(0)) u_h2c (
     .s_clk(pcie_clk), .s_rst(pcie_rst), .s_axis_tdata(s_h2c_tdata), .s_axis_tkeep(16'hFFFF),
@@ -565,17 +569,20 @@ module kc705_dp_core #(
     .s_status_good_frame(), .m_status_depth(), .m_status_depth_commit(), .m_status_overflow(),
     .m_status_bad_frame(), .m_status_good_frame());
   axis_async_fifo #(.DEPTH(4096), .DATA_WIDTH(128), .KEEP_ENABLE(0), .LAST_ENABLE(1), .USER_ENABLE(0),
-                    .FRAME_FIFO(0)) u_c2h (
+                    .FRAME_FIFO(0)) u_c2h (   // s side in pkt_clk: its depth is the C2H level
     .s_clk(pkt_clk), .s_rst(pkt_rst), .s_axis_tdata(pcie_tx_tdata), .s_axis_tkeep(16'hFFFF),
     .s_axis_tvalid(pcie_tx_tvalid), .s_axis_tready(pcie_tx_tready), .s_axis_tlast(pcie_tx_tlast),
     .s_axis_tid(8'd0), .s_axis_tdest(8'd0), .s_axis_tuser(1'b0),
     .m_clk(pcie_clk), .m_rst(pcie_rst), .m_axis_tdata(m_c2h_tdata), .m_axis_tkeep(), .m_axis_tvalid(m_c2h_tvalid),
     .m_axis_tready(m_c2h_tready), .m_axis_tlast(m_c2h_tlast), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(),
     .s_pause_req(1'b0), .s_pause_ack(), .m_pause_req(1'b0), .m_pause_ack(),
-    .s_status_depth(), .s_status_depth_commit(), .s_status_overflow(), .s_status_bad_frame(),
+    .s_status_depth(c2h_depth), .s_status_depth_commit(), .s_status_overflow(), .s_status_bad_frame(),
     .s_status_good_frame(), .m_status_depth(), .m_status_depth_commit(), .m_status_overflow(),
     .m_status_bad_frame(), .m_status_good_frame());
   assign m_c2h_tkeep = 16'hFFFF;
+  reg  [31:0] c2h_level_q = 32'd0;   // registered (timing: into the register read mux)
+  always @(posedge pkt_clk) c2h_level_q <= {15'd0, c2h_depth, 4'd0};
+  assign p_c2h_level = c2h_level_q;
 
   // ================================================================ 10GbE UDP transport
   wire [47:0] e_mac;

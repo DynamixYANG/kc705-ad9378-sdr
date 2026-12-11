@@ -7,6 +7,7 @@ Checks, with register access through AXI-Lite and packets through the XDMA AXI-S
   * DDR3 burst: upload over the Tx stream, triggered play + capture (loopback), readback as ORx packets
 """
 import importlib.util
+import os
 import logging
 import random
 
@@ -172,6 +173,98 @@ async def test_orx_ramp(dut):
         await tb.wr("ORX.CTRL", 0)
         await Timer(500, "ns")
         assert not tb.c2h.packets
+
+
+@cocotb.test()
+async def test_orx_overflow_indicators(dut):
+    """Continuous ORx stream with the host (C2H sink) stalled: whole packets are dropped and every
+    indicator says so: STATUS.OVF, OVERFLOWS, LOST_SAMPS, FIFO_HWM / C2H_HWM / C2H_LEVEL, and in-band
+    seq gaps + DISCONT once the host reads again."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    pkt_bytes = 4096
+    await tb.wr("ORX.SRC", 1)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr("ORX.PKT_BYTES", pkt_bytes)
+    await tb.wr64("ORX.NUM_SAMPS", 0)
+    assert not (await tb.rd("ORX.STATUS")) & 4
+    tb.c2h.ready_prob = 0.0                                  # host stalled
+    await tb.wr("ORX.CTRL", 1)
+    for _ in range(100000):                                 # 8 B/clock (1 channel): > 512 + 64 KB
+        await RisingEdge(dut.dev_clk)
+    st = await tb.rd("ORX.STATUS")
+    ovf = await tb.rd("ORX.OVERFLOWS")
+    lost = await tb.rd("ORX.LOST_SAMPS")
+    hwm = await tb.rd("ORX.FIFO_HWM")
+    c2h = await tb.rd("XPORT.C2H_LEVEL")
+    c2h_hwm = await tb.rd("XPORT.C2H_HWM")
+    dut._log.info("stalled: STATUS 0x%x OVERFLOWS %d LOST_SAMPS %d FIFO_HWM %d C2H_LEVEL %d C2H_HWM %d",
+                  st, ovf, lost, hwm, c2h, c2h_hwm)
+    assert st & 4 and ovf > 0
+    # every dropped packet loses a whole slot: PKT_BYTES / 16 words x 4 samples (1 channel); the counters are
+    # read a few clocks apart while drops continue, so allow one packet of slack
+    assert abs(lost - ovf * pkt_bytes // 4) <= pkt_bytes // 4, (lost, ovf)
+    assert hwm > 512 * 1024 - 3 * pkt_bytes, hwm               # payload FIFO (512 KB) filled
+    assert c2h > 60 * 1024 and c2h_hwm >= c2h, (c2h, c2h_hwm)  # C2H FIFO (64 KB) full
+    # clears
+    await tb.wr("ORX.OVERFLOWS", 0)
+    await tb.wr("ORX.LOST_SAMPS", 0)
+    await tb.wr("ORX.FIFO_HWM", 0)
+    await tb.wr("XPORT.C2H_HWM", 0)
+    assert await tb.rd("ORX.LOST_SAMPS") < 3 * pkt_bytes // 4
+    # host reads again: the stream resumes with a seq gap and DISCONT
+    tb.c2h.ready_prob = 1.0
+    # what was queued (512 KB + 64 KB = about 144 packets of 4 KB) comes first, then the gap
+    pkts = await tb.packets(200, timeout_us=4000)
+    seqs = [h["seq"] for h, _ in pkts]
+    gaps = [(a, b) for a, b in zip(seqs, seqs[1:]) if b != a + 1]
+    assert gaps, seqs[:40]
+    for a, b in gaps:
+        h = next(h for h, _ in pkts if h["seq"] == b)
+        assert h["discont"] == 1, (a, b)
+    await tb.wr("ORX.CTRL", 0)
+    for _ in range(2000):
+        await RisingEdge(dut.dev_clk)
+    await tb.wr("ORX.OVERFLOWS", 0)
+    assert not (await tb.rd("ORX.STATUS")) & 4
+    lvl = await tb.rd("ORX.FIFO_LEVEL")
+    await tb.wr("ORX.FIFO_HWM", 0)
+    assert await tb.rd("ORX.FIFO_HWM") <= max(lvl, 16), lvl
+    tb.c2h.packets.clear()
+    await tb.wr("ORX.SRC", 0)
+
+
+@cocotb.test()
+async def test_orx_decim_full_rate(dut):
+    """ORX.DECIM /2 and /4 with 64 KB packets (PKT_BYTES = 65504, the PCIe default) and a host that keeps up:
+    every packet arrives, no overflow. (With a 128 KB payload FIFO only one such packet fit, and the next
+    slot was dropped whenever the framer had not yet started reading the previous one: half rate.)"""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    assert await tb.rd("ORX.PKT_BYTES") == 65504
+    await tb.wr("ORX.SRC", 1)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr64("ORX.NUM_SAMPS", 0)
+    for log2 in (1, 2):
+        await tb.wr("ORX.DECIM", log2)
+        await tb.wr("ORX.OVERFLOWS", 0)
+        await tb.wr("ORX.CTRL", 1)
+        pkts = await tb.packets(3, timeout_us=4000)
+        seqs = [h["seq"] for h, _ in pkts]
+        ovf = await tb.rd("ORX.OVERFLOWS")
+        dut._log.info("decim /%d: seqs %s, discont %s, OVERFLOWS %d", 1 << log2, seqs,
+                      [h["discont"] for h, _ in pkts], ovf)
+        assert seqs == [seqs[0], seqs[0] + 1, seqs[0] + 2] and not any(h["discont"] for h, _ in pkts[1:])
+        assert all(h["length"] == 65504 for h, _ in pkts)
+        assert ovf == 0
+        await tb.wr("ORX.CTRL", 0)
+        for _ in range(3000):
+            await RisingEdge(dut.dev_clk)
+        tb.c2h.packets.clear()
+    await tb.wr("ORX.DECIM", 0)
+    await tb.wr("ORX.SRC", 0)
 
 
 @cocotb.test()
@@ -390,7 +483,9 @@ def test_dp_core():
         "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500,
                                     # 2 ORx slots to exercise the generic packer; the AD9378-2 image uses
                                     # the default CAPS (1 ORx stream), covered by test_kc705_regs
-                                    "CAPS": 0x0000225F},
+                                    "CAPS": 0x0000225F,
+                                    **({"ORX_FIFO_WORDS": int(os.environ["ORX_FIFO_WORDS"])}
+                                       if os.environ.get("ORX_FIFO_WORDS") else {})},
         includes=[RTL / "common", RTL / "dsp"])
 
 

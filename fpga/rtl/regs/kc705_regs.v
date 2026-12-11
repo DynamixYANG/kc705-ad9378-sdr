@@ -86,6 +86,8 @@ module kc705_regs #(
   output reg  [63:0] orx_start_time,
   output reg  [63:0] orx_num_samps,
   input  wire [31:0] orx_fifo_level,
+  input  wire [31:0] orx_lost_samps,  // free-running count
+  input  wire [31:0] c2h_level,       // bytes in the PCIe C2H FIFO
   output reg  [1:0]  orx_src,
   output reg  [1:0]  tx_interp,       // TX.INTERP.LOG2
   output reg  [1:0]  orx_decim,       // ORX.DECIM.LOG2
@@ -129,6 +131,14 @@ module kc705_regs #(
   reg  [31:0] mac_lo_w, time_set_hi_w, start_hi_w, nsamp_hi_w, trig_hi_w;
   reg  [31:0] cnt_rx, cnt_tx, cnt_drop, cnt_seqerr;
   reg  [31:0] base_underflows, base_late, base_overflows, base_burst_err;   // "rc" = remember value at clear
+  reg  [31:0] base_lost;
+  // FIFO high-water marks (rc: a write restarts them from the current level)
+  reg  [31:0] orx_hwm = 32'd0, c2h_hwm = 32'd0;
+  reg         orx_hwm_clr = 1'b0, c2h_hwm_clr = 1'b0;
+  always @(posedge clk) begin
+    orx_hwm <= (orx_hwm_clr || orx_fifo_level > orx_hwm) ? orx_fifo_level : orx_hwm;
+    c2h_hwm <= (c2h_hwm_clr || c2h_level > c2h_hwm) ? c2h_level : c2h_hwm;
+  end
   reg  [31:0] spec_ctrl, spec_log2, spec_avg, spec_window;
   reg  [31:0] mbox_doorbell, mbox_resp_status, mbox_lock;
   reg  [31:0] mbox_ram [0:1019];     // 0x000-0xFEF
@@ -151,6 +161,7 @@ module kc705_regs #(
     tx_flush <= 1'b0; orx_flush <= 1'b0;
     burst_arm <= 1'b0; burst_abort <= 1'b0; burst_load <= 1'b0; burst_load_done <= 1'b0; burst_readback <= 1'b0;
     mbox_irq <= 1'b0;
+    orx_hwm_clr <= 1'b0; c2h_hwm_clr <= 1'b0;
 
     if (udp_rx_pkt) cnt_rx <= cnt_rx + 1;
     if (udp_tx_pkt) cnt_tx <= cnt_tx + 1;
@@ -169,7 +180,7 @@ module kc705_regs #(
       orx_enable <= 0; orx_timed <= 0; orx_chan_mask <= ORX_MASK_VALID; orx_sc12 <= 0;
       orx_pkt_bytes <= `KC705_ORX_PKT_BYTES_RST; orx_start_time <= 0; start_hi_w <= 0;
       orx_num_samps <= 0; nsamp_hi_w <= 0; orx_src <= 0; tx_interp <= 0; orx_decim <= 0;
-      base_underflows <= 0; base_late <= 0; base_overflows <= 0; base_burst_err <= 0;
+      base_underflows <= 0; base_late <= 0; base_overflows <= 0; base_burst_err <= 0; base_lost <= 0;
       burst_mode <= 0; burst_tx_base <= 0; burst_tx_len <= 0; burst_tx_repeat <= 0;
       burst_orx_base <= 32'h1E00_0000; burst_orx_len <= 0; burst_trig_time <= 0; trig_hi_w <= 0;
       tdd_ctrl <= 0; tdd_frame_len <= 0; tdd_tx_on <= 0; tdd_tx_off <= 0; tdd_orx_on <= 0; tdd_orx_off <= 0;
@@ -197,6 +208,7 @@ module kc705_regs #(
           `KC705_XPORT_CREDIT_INTERVAL: credit_interval <= w_data;
           `KC705_XPORT_UDP_PAYLOAD:     udp_payload <= {w_data[31:4], 4'd0};
           `KC705_XPORT_DROPS:           cnt_drop <= 0;
+          `KC705_XPORT_C2H_HWM:         c2h_hwm_clr <= 1'b1;
           default: ;
         endcase
         4'h2: case (off)
@@ -221,6 +233,8 @@ module kc705_regs #(
           `KC705_ORX_CHAN_MASK:     orx_chan_mask <= w_data[1:0] & ORX_MASK_VALID;
           `KC705_ORX_FORMAT:        orx_sc12 <= w_data[0];
           `KC705_ORX_OVERFLOWS:     base_overflows <= orx_overflows;
+          `KC705_ORX_LOST_SAMPS:    base_lost <= orx_lost_samps;
+          `KC705_ORX_FIFO_HWM:      orx_hwm_clr <= 1'b1;
           `KC705_ORX_PKT_BYTES:     orx_pkt_bytes <= {w_data[31:4], 4'd0};
           `KC705_ORX_START_TIME_LO: orx_start_time <= {start_hi_w, w_data};
           `KC705_ORX_START_TIME_HI: start_hi_w <= w_data;
@@ -351,6 +365,8 @@ module kc705_regs #(
         `KC705_XPORT_RX_PKTS:         rd_mux = cnt_rx;
         `KC705_XPORT_TX_PKTS:         rd_mux = cnt_tx;
         `KC705_XPORT_DROPS:           rd_mux = cnt_drop;
+        `KC705_XPORT_C2H_LEVEL:       rd_mux = c2h_level;
+        `KC705_XPORT_C2H_HWM:         rd_mux = c2h_hwm;
         default: ;
       endcase
       4'h2: case (roff)
@@ -386,7 +402,7 @@ module kc705_regs #(
         `KC705_ORX_CTRL:          rd_mux = {29'd0, orx_timed, 1'b0, orx_enable};
         `KC705_ORX_CHAN_MASK:     rd_mux = {30'd0, orx_chan_mask};
         `KC705_ORX_FORMAT:        rd_mux = {31'd0, orx_sc12};
-        `KC705_ORX_STATUS:        rd_mux = {30'd0, orx_done, orx_running};
+        `KC705_ORX_STATUS:        rd_mux = {29'd0, (orx_overflows != base_overflows), orx_done, orx_running};
         `KC705_ORX_OVERFLOWS:     rd_mux = orx_overflows - base_overflows;
         `KC705_ORX_PKT_BYTES:     rd_mux = orx_pkt_bytes;
         `KC705_ORX_START_TIME_LO: rd_mux = orx_start_time[31:0];
@@ -396,6 +412,8 @@ module kc705_regs #(
         `KC705_ORX_FIFO_LEVEL:    rd_mux = orx_fifo_level;
         `KC705_ORX_SRC:           rd_mux = {30'd0, orx_src};
         `KC705_ORX_DECIM:         rd_mux = {30'd0, orx_decim};
+        `KC705_ORX_LOST_SAMPS:    rd_mux = orx_lost_samps - base_lost;
+        `KC705_ORX_FIFO_HWM:      rd_mux = orx_hwm;
         default: ;
       endcase
       4'h5: case (roff)

@@ -15,7 +15,7 @@
 `default_nettype none
 module orx_packetizer #(
   parameter FIFO_WORDS = 8192,   // payload FIFO depth, 128-bit words (8192 = 128 KB)
-  parameter HDR_DEPTH  = 64,
+  parameter HDR_DEPTH  = 512,    // headers queued: limits buffering with small packets (512 x 4 KB > the payload FIFO)
   parameter WD_CYCLES  = 4096    // stop watchdog: no input for this long while stopping -> flush
 ) (
   input  wire         clk,
@@ -46,6 +46,7 @@ module orx_packetizer #(
   output wire         running,
   output reg          done,
   output reg          ovf_pulse,
+  output reg  [31:0]  lost_samps,    // free-running: samples per channel in dropped slots
   output wire [31:0]  fifo_level_bytes,
   output wire         has_room       // a whole slot fits: lossless sources (DDR3 readback) wait on this
 );
@@ -161,6 +162,16 @@ module orx_packetizer #(
   wire        close_now     = (at_slot_start ? c_win1 : (slot_rem == 32'd1)) || last_total || (stop_req && grp_end);
   wire        eob_now       = last_total || (stop_req && grp_end);
   wire        word_ok = (state == S_RUN) && s_valid && !(at_slot_start && (stop_req || !enable));
+
+  // ---- lost-sample count: input words of dropped slots x samples per channel in a word ----
+  reg drop_q = 1'b0, drop_2ch = 1'b0;
+  initial lost_samps = 32'd0;
+  always @(posedge clk) begin
+    drop_q   <= word_ok && !keep_now;
+    drop_2ch <= (c_mask == 2'b11);
+    if (rst) lost_samps <= 32'd0;
+    else if (drop_q) lost_samps <= lost_samps + (drop_2ch ? 32'd2 : 32'd4);
+  end
 
   // ---- data pipeline: one stage for both sc16 and sc12 ----
   wire [127:0] pk_data;
