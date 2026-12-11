@@ -51,11 +51,20 @@
 #define KC705_OP_SET_ORX_GAIN 0x0032u  /* args: chan, gain_index; reply: - */
 #define KC705_OP_GET_ORX_GAIN 0x0033u  /* args: chan; reply: gain_index, gain_mdb */
 #define KC705_OP_LOAD_GAIN_TABLE 0x0034u  /* args: name:str32; reply: - */
+#define KC705_OP_ORX_SELECT 0x0036u  /* args: input; reply: -; job */
+#define KC705_OP_ORX_INPUT 0x0037u  /* args: -; reply: input, live_switch */
+#define KC705_OP_USE_CASE_LIST 0x0038u  /* args: -; reply: count, names:str32[count] */
+#define KC705_OP_USE_CASE_SET 0x0039u  /* args: name:str32, profile:str32; reply: -; job */
+#define KC705_OP_USE_CASE_INFO 0x003Au  /* args: name:str32; reply: name:str32, tx_mask, orx_enable, orx_lo, init_cal_mask, track_cal_mask, profile:str32 */
 #define KC705_OP_GET_RANGES 0x0035u  /* args: -; reply: tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb, orx_index_min, orx_index_max, orx_gain_min_mdb, orx_gain_max_mdb, lo_min_hz:u64, lo_max_hz:u64 */
 #define KC705_OP_CAL_RUN 0x0040u  /* args: init_cal_mask; reply: -; job */
 #define KC705_OP_CAL_STATUS 0x0041u  /* args: -; reply: done_mask, error_mask */
 #define KC705_OP_TRACK_CAL_ENABLE 0x0042u  /* args: track_mask; reply: track_mask */
 #define KC705_OP_TRACK_CAL_GET 0x0043u  /* args: -; reply: track_mask */
+#define KC705_OP_CAL_INIT_MASK_SET 0x0044u  /* args: init_cal_mask; reply: init_cal_mask */
+#define KC705_OP_CAL_INIT_MASK_GET 0x0045u  /* args: -; reply: init_cal_mask */
+#define KC705_OP_TRACK_CAL_STATUS 0x0046u  /* args: track_cal; reply: error_code, percent_complete, metric, iter_count, update_count, pending_mask */
+#define KC705_OP_TRACK_CAL_RUN_WINDOW 0x0047u  /* args: ms; reply: -; job */
 #define KC705_OP_PROFILE_LIST 0x0050u  /* args: -; reply: count, names:str32[count] */
 #define KC705_OP_PROFILE_LOAD 0x0051u  /* args: name:str32; reply: -; job */
 #define KC705_OP_PROFILE_STORE 0x0052u  /* args: name:str32; reply: - */

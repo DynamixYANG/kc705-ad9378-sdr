@@ -111,8 +111,14 @@ class Device:
         self.write("BURST.TX_LEN", len(payload))
         return len(payload)
 
+    def num_orx(self):
+        """ORx streams of the FPGA image (SYS.CAPS.NUM_ORX); 1 on the AD9378-2, which has one ORx path."""
+        return max(1, decode_fields("SYS.CAPS", self.read("SYS.CAPS"))["NUM_ORX"])
+
     def burst_arm(self, trig=None, repeat=1, capture_samples=0, capture_mask=3, capture_fmt=0, play=True):
         f = R["BURST.MODE"][3]
+        capture_mask &= (1 << self.num_orx()) - 1
+        capture_mask = capture_mask or 1
         mode = (play << f["PLAY"][0]) | ((capture_samples > 0) << f["CAPTURE"][0]) | ((trig is None) << f["IMMEDIATE"][0])
         if capture_samples:
             nch = bin(capture_mask).count("1")

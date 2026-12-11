@@ -24,12 +24,13 @@ struct ModelOptions {
     bool realtime = false;          // ORx paced by wall clock (x speed); otherwise time advances as data is consumed
     double speed = 1.0;
     bool autoInit = true;           // firmware brings the radio up at "power on", like the real board
-    std::string profile = "tx122_orx122";
+    std::string profile = "tx245_orx245";
     double toneRfHz = 2400250000.0; // CW tone seen by ORx when the LO is near it
     double toneDbfs = -20.0;
     double noiseDbfs = -200.0;      // <= -150 disables noise (deterministic output)
     double loopbackDb = -20.0;      // Tx -> ORx RF coupling (attenuator in the loop), before ORx gain
-    uint32_t caps = 0;              // 0 = default: PCIe | SFP | DDR3 | SC12 | TDD, 2 Tx, 2 ORx
+    uint32_t caps = 0;              // 0 = default: PCIe | SFP | DDR3 | SC12 | TDD, 2 Tx, numOrx ORx
+    unsigned numOrx = 1;            // ORx streams in the default caps: 1 = AD9378-2; 2 exercises the generic 2-slot engine
     uint32_t ddrBytes = 64u << 20;
     uint32_t txFifoBytes = 256u << 10;
     uint64_t dna = 0x00C705C705C705ull;
@@ -62,7 +63,9 @@ public:
 private:
     struct Seg {
         uint64_t start = 0;
-        size_t len = 0;
+        size_t len = 0;    // samples
+        uint64_t stride = 1; // ticks per sample (TX.INTERP; the model holds each sample, no filter)
+        uint64_t end() const { return start + len * stride; }
         uint8_t mask = 0;
         std::vector<int16_t> iq[2]; // per channel, interleaved I/Q
         bool eob = false;
@@ -77,7 +80,11 @@ private:
     void orxStart();
     void burstArm();
     bool txSample(unsigned ch, uint64_t t, int16_t &i, int16_t &q);
-    void genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<int16_t> *out); // out[ch] interleaved
+    unsigned numOrxStreams() const;
+    // out[ch] interleaved; samples at t0 + k * stride (ORX.DECIM: the model takes every stride-th tick, no filter)
+    void genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<int16_t> *out, uint64_t stride = 1);
+    uint64_t orxStride() { return uint64_t(1) << (readRaw(KC705_ORX_DECIM) & 3); }
+    uint64_t txStride() { return uint64_t(1) << (readRaw(KC705_TX_INTERP) & 3); }
     Seg decodeSeg(const uint8_t *payload, size_t bytes, uint8_t mask, uint8_t fmt);
 
     static uint32_t fwRd(void *ctx, uint32_t addr);
@@ -117,6 +124,7 @@ private:
     std::vector<uint8_t> ddrTx_, ddrOrx_;
     uint8_t capMask_ = 0, capFmt_ = 0;
     uint64_t capTrig_ = 0;
+    uint64_t capStride_ = 1;
     size_t rbPos_ = 0;
 };
 

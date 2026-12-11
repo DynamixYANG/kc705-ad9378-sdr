@@ -8,6 +8,7 @@ import time
 
 from . import __version__, regmap
 from .device import Device, decode_fields, reg_addr
+from . import link as link_mod
 from .rpc import STEP_NAME, RpcError, put_str32
 from .transport import TransportError, discover
 
@@ -166,6 +167,98 @@ def cmd_profile(args, dev):
         out(args, dev.rpc.profile_info())
 
 
+def _link(args, dev):
+    return link_mod.detect(dev.t, args.link)
+
+
+def _max_log2(dev):
+    bit = regmap.REGS["SYS.CAPS"][3]["RESAMP"][0]
+    return 3 if (dev.read("SYS.CAPS") >> bit) & 1 else 0
+
+
+def _rate_label(rate, profile_rate):
+    if rate <= 0:
+        return "burst only"
+    return f"{rate / 1e6:g}" + ("" if rate == profile_rate else f" (/{round(profile_rate / rate)})")
+
+
+def _use_case_stream(args, dev, u, rate=None):
+    """Highest host rate (MSPS) that streams continuously in sc16 for use case u, using FPGA resampling."""
+    if rate is None:
+        rate = dev.rpc.profile_info(u["profile"])["sample_rate"]
+    n_tx = bin(u["tx_mask"]).count("1")
+    return link_mod.max_host_rate(_link(args, dev), rate, n_tx, 1 if u["orx_enable"] else 0, _max_log2(dev))
+
+
+def cmd_link(args, dev):
+    """Host link capacity and the highest sc16 host rate per use case and profile (FPGA interpolation /
+    decimation by 1, 2, 4 or 8 keeps the converters at the profile rate)."""
+    l = _link(args, dev)
+    profiles = [dev.rpc.profile_info(n) for n in dev.rpc.profile_list()]
+    table = {}
+    for n in dev.rpc.use_case_list():
+        u = dev.rpc.use_case_info(n)
+        table[n] = {p["name"]: _use_case_stream(args, dev, u, p["sample_rate"]) for p in profiles}
+    if args.json:
+        out(args, {"link": l, "max_host_rate": table})
+        return
+    print(f"host link: {l['desc']} ({l['how']}), {l['bytes_per_sec'] / 1e9:.2f} GB/s per direction for samples")
+    print("highest continuous sc16 host rate, MSPS (/N = FPGA rate conversion; DDR3 bursts run at the profile rate):")
+    print(f"  {'':16}" + "".join(f"{p['name']:>18}" for p in profiles))
+    for n, row in table.items():
+        print(f"  {n:16}" + "".join(f"{_rate_label(row[p['name']], p['sample_rate']):>18}" for p in profiles))
+
+
+RATE_LOG2 = {1: 0, 2: 1, 4: 2, 8: 3}
+
+
+def cmd_rate(args, dev):
+    """FPGA rate conversion between the profile rate and the host: Tx interpolation, ORx decimation."""
+    if args.tx is not None or args.orx is not None:
+        if not _max_log2(dev):
+            raise SystemExit("this FPGA image has no rate conversion (SYS.CAPS.RESAMP)")
+        if args.tx is not None:
+            dev.write("TX.INTERP", RATE_LOG2[args.tx])
+        if args.orx is not None:
+            dev.write("ORX.DECIM", RATE_LOG2[args.orx])
+    fs = dev.rpc.profile_info()["sample_rate"]
+    ti, od = 1 << (dev.read("TX.INTERP") & 3), 1 << (dev.read("ORX.DECIM") & 3)
+    d = {"profile_rate": fs, "tx_interp": ti, "orx_decim": od, "tx_host_rate": fs / ti, "orx_host_rate": fs / od}
+    out(args, d, f"profile {fs / 1e6:g} MSPS  Tx host {fs / ti / 1e6:g} MSPS (x{ti} in FPGA)"
+                 f"  ORx host {fs / od / 1e6:g} MSPS (/{od} in FPGA)")
+
+
+def _use_case_line(u, active, stream=None):
+    tx = "+".join(f"Tx{i + 1}" for i in range(2) if u["tx_mask"] & (1 << i)) or "no Tx"
+    orx = ("ORx on " + ("AUX LO" if u["orx_lo"] == "aux" else "Tx LO")) if u["orx_enable"] else "no ORx"
+    return (f"{'*' if u['name'] == active else ' '} {u['name']:16} {tx:8} {orx:15} profile {u['profile']:14}"
+            f" init 0x{u['init_cal_mask']:05x} track 0x{u['track_cal_mask']:02x}"
+            + ("" if stream is None else f"  stream <= {stream / 1e6:g} MSPS sc16" if stream else "  burst only"))
+
+
+def cmd_use_case(args, dev):
+    """Use case presets: Tx / ORx enables, ORx LO source, calibration masks, recommended profile."""
+    if args.op == "list":
+        names = dev.rpc.use_case_list()
+        active = dev.rpc.use_case_info()["name"]
+        infos = [dev.rpc.use_case_info(n) for n in names]
+        for u in infos:
+            u["max_host_rate"] = _use_case_stream(args, dev, u)
+        if args.json:
+            out(args, {"use_cases": infos, "active": active})
+        else:
+            for u in infos:
+                print(_use_case_line(u, active, u["max_host_rate"]))
+    elif args.op == "info":
+        out(args, dev.rpc.use_case_info(args.name or ""))
+    elif args.op == "set":
+        if not args.name:
+            raise SystemExit("use-case set needs a name (see 'use-case list')")
+        dev.rpc.job("USE_CASE_SET", put_str32(args.name) + put_str32(args.profile or ""), timeout=args.timeout,
+                    progress=progress_printer(args))
+        out(args, {"use_case": dev.rpc.use_case_info(), "profile": dev.rpc.profile_info()["name"]})
+
+
 def cmd_lo(args, dev):
     which = LO["AUX_LO"] if args.aux else LO["RF_PLL"]
     if args.freq is not None:
@@ -193,22 +286,124 @@ def cmd_orx_gain(args, dev):
     out(args, {"chan": args.chan, "index": w[0], "gain_db": db}, f"ORx{args.chan + 1} gain index {w[0]} ({db:+.1f} dB)")
 
 
+def cmd_orx_input(args, dev):
+    """AD9378-2: one ORx path, fed from ORx1 or ORx2."""
+    if args.input is not None:
+        dev.rpc.job("ORX_SELECT", [args.input - 1], timeout=args.timeout)
+    _, w = dev.rpc.call("ORX_INPUT")
+    out(args, {"orx_input": w[0] + 1, "live_switch": bool(w[1])},
+        f"ORx input: ORx{w[0] + 1} ({'switches live' if w[1] else 'fixed at init in this profile, changing it re-initialises the radio'})")
+
+
 def cmd_ranges(args, dev):
     out(args, dev.rpc.ranges())
 
 
+# Talise init calibrations (taliseInitCalibrations_t, user guide v4.11 Table 70), same names as the
+# jesd-bringup console `initcal` / `cal` commands
+INIT_CALS = {
+    "txbbf": 0x00001, "adctuner": 0x00002, "tia": 0x00004, "dcoffset": 0x00008, "txattdelay": 0x00010,
+    "flash": 0x00040, "pathdelay": 0x00080, "txlolint": 0x00100, "txlolext": 0x00200, "txqec": 0x00400,
+    "lbrxlodelay": 0x00800, "lbrxqec": 0x01000, "orxlodelay": 0x10000, "orxqec": 0x20000, "txdac": 0x40000,
+    "adcstitch": 0x80000,
+}
+# Talise tracking calibrations (taliseTrackingCalibrations_t)
+TRACK_CALS = {"orx1qec": 0x04, "orx2qec": 0x08, "tx1lol": 0x10, "tx2lol": 0x20, "tx1qec": 0x40, "tx2qec": 0x80}
+INIT_CALS_DEFAULT = 0xFFFFFFFF  # CAL_INIT_MASK_SET: back to the use case default
+
+
+def parse_mask(s, names, current=0):
+    """'0x400', 'txqec,txlolint', 'none', 'all', '+txlolext' / '-tia' or '~tia' (edit current), 'default' (None).
+    '~' is the same as '-' and avoids `--` on the command line."""
+    t = s.strip().lower().replace("~", "-")
+    if t == "default":
+        return None
+    try:
+        return int(t, 0)
+    except ValueError:
+        pass
+    if t == "none":
+        return 0
+    if t == "all":
+        return sum(names.values())
+    mask = current if t[0] in "+-" else 0
+    for tok in t.replace("+", ",+").replace("-", ",-").split(","):
+        if not tok:
+            continue
+        op, name = (tok[0], tok[1:]) if tok[0] in "+-" else ("+", tok)
+        if name not in names:
+            raise ValueError(f"unknown calibration '{name}' (known: {', '.join(names)})")
+        mask = mask | names[name] if op == "+" else mask & ~names[name]
+    return mask
+
+
+def mask_names(mask, names):
+    return [n for n, b in names.items() if mask & b]
+
+
+def fmt_mask(mask, names):
+    return {"mask": f"0x{mask:05x}", "cals": mask_names(mask, names)}
+
+
+def track_status(dev, mask):
+    res = {}
+    for name, bit in TRACK_CALS.items():
+        if not mask & bit:
+            continue
+        _, w = dev.rpc.call("TRACK_CAL_STATUS", [bit])
+        d = {"error": w[0], "percent": w[1], "iterations": w[3], "updates": w[4], "pending": bool(w[5] & bit)}
+        d["self_check_irr_db" if "orx" in name else "metric"] = w[2]
+        res[name] = d
+    return res
+
+
 def cmd_cal(args, dev):
-    if args.op == "run":
-        dev.rpc.job("CAL_RUN", [parse_int(args.mask)], timeout=args.timeout)
-        args.op = "status"
-    if args.op == "status":
-        _, w = dev.rpc.call("CAL_STATUS")
-        out(args, {"init_cals_done": f"0x{w[0]:08x}", "init_cal_errors": f"0x{w[1]:08x}"})
-    elif args.op == "track":
+    """init-mask: init cals for the next init; run: one-shot (manual) init cals now; track: online tracking."""
+    op = args.op
+    if op == "names":
+        out(args, {"init": {n: f"0x{b:05x}" for n, b in INIT_CALS.items()},
+                   "track": {n: f"0x{b:02x}" for n, b in TRACK_CALS.items()}})
+        return
+    if op == "init-mask":
         if args.mask is not None:
-            dev.rpc.call("TRACK_CAL_ENABLE", [parse_int(args.mask)])
+            _, cur = dev.rpc.call("CAL_INIT_MASK_GET")
+            m = parse_mask(args.mask, INIT_CALS, cur[0])
+            dev.rpc.call("CAL_INIT_MASK_SET", [INIT_CALS_DEFAULT if m is None else m])
+        _, w = dev.rpc.call("CAL_INIT_MASK_GET")
+        out(args, fmt_mask(w[0], INIT_CALS))
+        return
+    if op == "run":
+        if args.mask is None:
+            raise ValueError("cal run needs a mask, e.g. txqec,txlolint,orxqec (see `cal names`)")
+        m = parse_mask(args.mask, INIT_CALS)
+        if m is None:
+            _, w = dev.rpc.call("CAL_INIT_MASK_GET")
+            m = w[0]
+        # Talise stops the radio for init cals; the firmware restores Tx / ORx afterwards
+        dev.rpc.job("CAL_RUN", [m], timeout=args.timeout)
+        op = "status"
+    if op == "status":
+        _, w = dev.rpc.call("CAL_STATUS")
+        _, im = dev.rpc.call("CAL_INIT_MASK_GET")
+        _, tm = dev.rpc.call("TRACK_CAL_GET")
+        out(args, {"init_cals_done": f"0x{w[0]:08x}", "init_cal_errors": f"0x{w[1]:08x}",
+                   "init_cals_done_names": mask_names(w[0], INIT_CALS),
+                   "init_cal_mask_next": f"0x{im[0]:05x}", "tracking_cals": f"0x{tm[0]:08x}",
+                   "tracking": track_status(dev, tm[0])})
+        return
+    if op == "track":
+        if args.mask is not None:
+            _, cur = dev.rpc.call("TRACK_CAL_GET")
+            m = parse_mask(args.mask, TRACK_CALS, cur[0])
+            dev.rpc.call("TRACK_CAL_ENABLE", [0xFC if m is None else m])
+        if args.window_ms:
+            # Tx QEC / Tx LOL tracking only runs while the ORx enable is low
+            for _ in range(args.windows):
+                dev.rpc.job("TRACK_CAL_RUN_WINDOW", [args.window_ms], timeout=args.timeout)
         _, w = dev.rpc.call("TRACK_CAL_GET")
-        out(args, {"tracking_cals": f"0x{w[0]:08x}"})
+        out(args, {"tracking_cals": f"0x{w[0]:08x}", "names": mask_names(w[0], TRACK_CALS),
+                   "status": track_status(dev, w[0])})
+
 
 
 def cmd_jesd(args, dev):
@@ -309,6 +504,8 @@ def build_parser():
     p.add_argument("--ctrl-port", type=int, default=None)
     p.add_argument("--data-port", type=int, default=None)
     p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--link", default=os.environ.get("KC705_LINK"), metavar="SPEC",
+                   help="override host link detection: pcie:<gen>:<width> or sfp:<Mb/s>")
     p.add_argument("-q", "--quiet", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -334,19 +531,36 @@ def build_parser():
     s.add_argument("op", choices=["list", "info", "load"])
     s.add_argument("name", nargs="?")
     s.add_argument("--timeout", type=float, default=120)
+    add("link", cmd_link, "host link capacity and the highest streaming host rate per use case / profile")
+    s = add("rate", cmd_rate, "show / set FPGA Tx interpolation and ORx decimation (host rate = profile rate / N)")
+    s.add_argument("--tx", type=int, choices=[1, 2, 4, 8], help="Tx interpolation factor")
+    s.add_argument("--orx", type=int, choices=[1, 2, 4, 8], help="ORx decimation factor")
+    s = add("use-case", cmd_use_case, "list / show / set use case presets (re-initialises the radio)")
+    s.add_argument("op", choices=["list", "info", "set"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--profile", help="override the preset's recommended profile")
+    s.add_argument("--timeout", type=float, default=120)
     s = add("lo", cmd_lo, "get or set the LO frequency")
     s.add_argument("freq", nargs="?", help="e.g. 2.4G, 915M, 3500000000")
     s.add_argument("--aux", action="store_true", help="ORx auxiliary LO")
     s = add("tx-atten", cmd_tx_atten, "get or set Tx attenuation (dB, 0.05 dB steps)")
     s.add_argument("chan", type=int, choices=[0, 1])
     s.add_argument("db", type=float, nargs="?")
-    s = add("orx-gain", cmd_orx_gain, "get or set ORx gain table index")
+    s = add("orx-input", cmd_orx_input, "get or set the ORx input (1 or 2) of the single ORx path")
+    s.add_argument("input", type=int, nargs="?", choices=[1, 2])
+    s.add_argument("--timeout", type=float, default=120)
+    s = add("orx-gain", cmd_orx_gain, "get or set ORx gain table index of ORx input chan (0 = ORx1, 1 = ORx2)")
     s.add_argument("chan", type=int, choices=[0, 1])
     s.add_argument("index", type=int, nargs="?")
     add("ranges", cmd_ranges, "gain / attenuation / LO ranges of the loaded profile")
-    s = add("cal", cmd_cal, "calibrations (masks are Talise bit masks)")
-    s.add_argument("op", choices=["run", "status", "track"])
+    s = add("cal", cmd_cal, "calibrations: init-mask (for next init), run (one-shot now), track (online), "
+            "status, names. Masks: hex or names joined by ',' (txqec,txlolint,orxqec), +name / ~name add to / "
+            "remove from the current mask, none, all, default")
+    s.add_argument("op", choices=["names", "init-mask", "run", "status", "track"])
     s.add_argument("mask", nargs="?")
+    s.add_argument("--window-ms", type=int, default=0,
+                   help="track: drop ORx enable for this long so Tx QEC / LOL tracking can run")
+    s.add_argument("--windows", type=int, default=1, help="track: number of ORx-off windows")
     s.add_argument("--timeout", type=float, default=120)
     s = add("jesd", cmd_jesd, "JESD204B link status and tests")
     s.add_argument("op", choices=["status", "prbs", "relink", "eyescan"])

@@ -52,8 +52,9 @@ module iq_unpack (
   wire        one = (chan_mask != 2'b11);
   wire        sel = (chan_mask == 2'b10);
   reg  [63:0] hi;
-  // 1 channel: take on cycles whose output time (time_now + 2) is a multiple of 4
-  wire        tphase = time_now[1];      // time_now + 2 is a multiple of 4 when time_now[1] = 1
+  // 1 channel: take on cycles whose DAC time is a multiple of 4. The DAC time is time_now + 4 (this
+  // register and the core's dac_bus register), a multiple of 4 when time_now[1] = 0.
+  wire        tphase = !time_now[1];
   assign ready = !one || tphase;
   function [127:0] place(input [63:0] p);   // p = {s t+1, s t}
     place = sel ? {p[63:32], 32'd0, p[31:0], 32'd0} : {32'd0, p[63:32], 32'd0, p[31:0]};

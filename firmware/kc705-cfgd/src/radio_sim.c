@@ -14,26 +14,27 @@
 
 #define R(ctx) ((kc705_radio_sim_t *)(ctx))
 
-static void add_profile(kc705_radio_sim_t *r, const char *name, uint32_t fs, uint32_t bw)
+static void add_profile(kc705_radio_sim_t *r, const char *name, uint32_t fs, uint32_t tx_bw, uint32_t orx_bw)
 {
     kc705_profile_t *p = &r->profiles[r->num_profiles++];
     memset(p, 0, sizeof(*p));
     strncpy(p->name, name, sizeof(p->name) - 1);
     p->sample_rate_hz = fs;
-    p->tx_bw_hz = bw;
-    p->orx_bw_hz = bw;
-    /* L=4, M=4, F=2, 8b/10b: lane rate = fs * 20 */
+    p->tx_bw_hz = tx_bw;
+    p->orx_bw_hz = orx_bw;
+    /* Tx L=4 M=4 F=2 and ORx L=2 M=2 F=2, 8b/10b: lane rate = fs * 20 on both links */
     p->lane_rate_khz = (uint32_t)((uint64_t)fs * 20u / 1000u);
 }
 
 void kc705_radio_sim_init(kc705_radio_sim_t *r)
 {
     memset(r, 0, sizeof(*r));
-    /* the three profiles from the design doc, plus a low-rate one for running the simulator in real time */
-    add_profile(r, "tx122_orx122", 122880000u, 100000000u);
-    add_profile(r, "tx245_orx245", 245760000u, 200000000u);
-    add_profile(r, "tx491_orx491", 491520000u, 400000000u);
-    add_profile(r, "sim_1m92", 1920000u, 1500000u);
+    /* AD9378-2 profiles that fit the fixed FPGA links (lane rate 3.6864-10.3125 Gb/s: Talise minimum,
+     * KC705 GTX maximum), plus a low-rate one for running the simulator in real time.
+     * 122.88 MSPS (2.4576 Gb/s lanes) and 307.2 MSPS (12.288 Gb/s) do not fit. */
+    add_profile(r, "tx245_orx245", 245760000u, 200000000u, 200000000u);
+    add_profile(r, "tx491_orx491", 491520000u, 450000000u, 450000000u);
+    add_profile(r, "sim_1m92", 1920000u, 1500000u, 1500000u);
     r->profile = -1;
     r->lo_hz[0] = r->lo_hz[1] = 2400000000ull;
     r->orx_index[0] = r->orx_index[1] = SIM_ORX_INDEX_MAX;
@@ -55,13 +56,16 @@ static int clocks_init(void *c)
     if (!e) R(c)->clocks_up = 1;
     return e;
 }
-static int talise_init(void *c, const kc705_profile_t *p)
+static int talise_init(void *c, const kc705_profile_t *p, const kc705_radio_cfg_t *cfg)
 {
     kc705_radio_sim_t *r = R(c);
     int e;
     unsigned i;
     if (!r->clocks_up) return -(int)KC705_RPC_ST_NOT_READY;
     if ((e = fail(r, KC705_STEP_TALISE_INIT))) return e;
+    if (cfg->orx_input > KC705_ORX2 || cfg->tx_mask > 3u) return -(int)KC705_RPC_ST_BAD_ARG;
+    r->orx_input = cfg->orx_input;
+    r->cfg = *cfg;
     r->talise_up = 1;
     r->arm_up = 0;
     r->linked = 0;
@@ -128,6 +132,8 @@ static int track_cals(void *c, uint32_t mask)
     if (!R(c)->arm_up) return -(int)KC705_RPC_ST_NOT_READY;
     if ((e = fail(R(c), KC705_STEP_TRACK_CALS))) return e;
     R(c)->track_mask = mask;
+    if (mask & KC705_TRACK_ORX1_QEC) R(c)->track_iter[2]++;
+    if (mask & KC705_TRACK_ORX2_QEC) R(c)->track_iter[3]++;
     return 0;
 }
 static int reset(void *c)
@@ -155,6 +161,15 @@ static int get_tx_atten(void *c, uint32_t ch, uint32_t *mdb)
 {
     if (ch > 1) return -(int)KC705_RPC_ST_BAD_ARG;
     *mdb = R(c)->tx_atten_mdb[ch];
+    return 0;
+}
+static int orx_select(void *c, uint32_t in)
+{
+    kc705_radio_sim_t *r = R(c);
+    if (in > KC705_ORX2) return -(int)KC705_RPC_ST_BAD_ARG;
+    if (r->profile < 0 || !r->linked) return -(int)KC705_RPC_ST_NOT_READY;
+    if (r->profiles[r->profile].orx_bw_hz > KC705_ORX_LIVE_SWITCH_MAX_BW_HZ) return -(int)KC705_RPC_ST_NOT_SUPPORTED;
+    r->orx_input = in;
     return 0;
 }
 static int set_orx_gain(void *c, uint32_t ch, uint32_t idx)
@@ -255,17 +270,48 @@ static const kc705_profile_t *profile_get(void *c, unsigned i)
 {
     return i < R(c)->num_profiles ? &R(c)->profiles[i] : &R(c)->profiles[0];
 }
+static int track_cal_status(void *c, uint32_t cal, uint32_t out[6])
+{
+    kc705_radio_sim_t *r = R(c);
+    unsigned b;
+    if (!r->arm_up) return -(int)KC705_RPC_ST_NOT_READY;
+    if (!cal || (cal & (cal - 1)) || !(cal & KC705_TRACK_ALL)) return -(int)KC705_RPC_ST_BAD_ARG;
+    for (b = 0; !(cal & (1u << b)); b++) {}
+    out[0] = 0;
+    out[1] = (r->track_mask & cal) ? (r->track_iter[b] ? 100u : 0u) : 0u;
+    /* ORx QEC metric is the self-check image rejection in dB; Tx cals report a correction metric */
+    out[2] = (r->track_mask & cal) && r->track_iter[b] ? ((cal & (KC705_TRACK_ORX1_QEC | KC705_TRACK_ORX2_QEC)) ? 70u : 12u) : 0u;
+    out[3] = r->track_iter[b];
+    out[4] = r->track_iter[b];
+    /* Tx tracking cals wait for an ORx-off window; ORx QEC runs on its own */
+    out[5] = r->track_windows ? 0u
+                              : r->track_mask & (KC705_TRACK_TX1_LOL | KC705_TRACK_TX2_LOL | KC705_TRACK_TX1_QEC | KC705_TRACK_TX2_QEC);
+    return 0;
+}
+static int track_window(void *c, uint32_t ms)
+{
+    kc705_radio_sim_t *r = R(c);
+    unsigned b;
+    if (!r->arm_up) return -(int)KC705_RPC_ST_NOT_READY;
+    if (!r->cfg.orx_enable) return -(int)KC705_RPC_ST_NOT_SUPPORTED;
+    if (!ms || ms > 60000u) return -(int)KC705_RPC_ST_BAD_ARG;
+    r->track_windows++;
+    for (b = 2; b < 8; b++)
+        if (r->track_mask & (1u << b)) r->track_iter[b] += 1u + ms / 500u;
+    return 0;
+}
 static void version(void *c, uint32_t *api, uint32_t *arm, uint32_t *stream)
 {
     (void)c;
-    *api = 0x03060201; /* Talise API 3.6.2.1 */
+    *api = 0; /* the real backend reports the AD9378/9 Talise API version it was built with */
     *arm = 0;
     *stream = 0;
 }
 
 const kc705_radio_ops_t kc705_radio_sim_ops = {
     clocks_init, talise_init, arm_load,    rf_pll,      init_cals,     jesd_link,     link_check, track_cals,
-    reset,       set_lo,      get_lo,      lo_locked,   set_tx_atten,  get_tx_atten,  set_orx_gain,
+    reset,       set_lo,      get_lo,      lo_locked,   set_tx_atten,  get_tx_atten,  orx_select,    set_orx_gain,
     get_orx_gain, load_gain_table, get_ranges, cal_status, jesd_status, jesd_prbs, xcvr_eyescan, temperature,
     gpio_set,    tdd_pins,    clk_status,  clk_select,  profile_count, profile_get,   version,
+    track_cal_status, track_window,
 };

@@ -25,14 +25,15 @@ job_state:
 # RADIO_STATE.STEP values, also the order of the bring-up sequence (design doc "上电与 JESD 建链顺序")
 steps:
   NONE: 0
+  # Order follows the Talise User Guide v4.11 "Talise Initialization Sequence" (p.109).
   CLOCKS: 1        # Si5324 (10GbE refclk) + AD9528 device clock / SYSREF, wait for PLL lock
-  TALISE_INIT: 2   # reset AD9378, TALISE_openHw, TALISE_initialize with profile
-  ARM_LOAD: 3      # load ARM firmware + stream processor, start ARM, verify checksum
-  RF_PLL: 4        # set RF PLL, wait for lock
-  INIT_CALS: 5     # TALISE_runInitCals (Tx + ORx related only)
-  JESD_LINK: 6     # enable FPGA rx + ORx framer, then deframer + FPGA tx, SYSREF
+  TALISE_INIT: 2   # reset AD9378-2, TALISE_openHw, TALISE_initialize (profile + ORx input), CLKPLL lock, multi-chip sync (SYSREF pulses), CLKPLL lock
+  ARM_LOAD: 3      # TALISE_initArm, stream processor image, TaliseTxArmFirmware.bin (AD9378-2 image), verify checksum
+  RF_PLL: 4        # set RF PLL, wait for lock; optional RF PLL phase-sync sequence (regs 0x180/0x182/0x1382 + 8 SYSREF pulses)
+  INIT_CALS: 5     # TALISE_runInitCals with PAs off (no external LOL), TALISE_waitInitCals
+  JESD_LINK: 6     # SYSREF to framer B (ORx) / deframer A (Tx), FPGA links, SYSREF
   LINK_CHECK: 7    # CGS / ILAS / DATA on both sides
-  TRACK_CALS: 8    # enable tracking cals, default gains
+  TRACK_CALS: 8    # enable tracking cals, radio on, pin mode (TAL_ORX_USES_RX_PINS), default gains
   READY: 9
 
 lo:
@@ -63,9 +64,17 @@ ops:
   # gain
   - {name: SET_TX_ATTEN,   code: 0x0030, args: [chan, atten_mdb]}
   - {name: GET_TX_ATTEN,   code: 0x0031, args: [chan], reply: [atten_mdb]}
+  # chan of the ORx gain calls = ORx input (0 = ORx1, 1 = ORx2)
   - {name: SET_ORX_GAIN,   code: 0x0032, args: [chan, gain_index]}
   - {name: GET_ORX_GAIN,   code: 0x0033, args: [chan], reply: [gain_index, gain_mdb]}
   - {name: LOAD_GAIN_TABLE, code: 0x0034, args: [name:str32]}
+  # AD9378-2: one ORx path, fed from ORx1 or ORx2
+  - {name: ORX_SELECT,     code: 0x0036, args: [input], job: true, desc: "0 = ORx1, 1 = ORx2. Switches live when ORx BW <= 200 MHz, otherwise re-runs steps 2-8; before INIT only stores the choice"}
+  - {name: ORX_INPUT,      code: 0x0037, reply: [input, live_switch], desc: "live_switch = 1 when the active profile can change input without re-init"}
+  # use case presets (channel enables, ORx LO source, cal masks, recommended profile); table in radio.h
+  - {name: USE_CASE_LIST,  code: 0x0038, reply: [count, "names:str32[count]"]}
+  - {name: USE_CASE_SET,   code: 0x0039, args: [name:str32, profile:str32], job: true, desc: "Empty profile = the preset's recommended profile. Re-runs steps 2-8 when the radio is up; before INIT only stores the choice"}
+  - {name: USE_CASE_INFO,  code: 0x003A, args: [name:str32], desc: "Empty name = active use case. tx_mask bit0 Tx1 bit1 Tx2; orx_lo = lo value", reply: [name:str32, tx_mask, orx_enable, orx_lo, init_cal_mask, track_cal_mask, profile:str32]}
   - {name: GET_RANGES,     code: 0x0035, reply: [tx_atten_min_mdb, tx_atten_max_mdb, tx_atten_step_mdb, orx_index_min, orx_index_max, orx_gain_min_mdb, orx_gain_max_mdb, lo_min_hz:u64, lo_max_hz:u64]}
   # calibration
   # masks are Talise taliseInitCalibrations_t / taliseTrackingCalibrations_t values, passed through unchanged
@@ -73,6 +82,10 @@ ops:
   - {name: CAL_STATUS,     code: 0x0041, reply: [done_mask, error_mask]}
   - {name: TRACK_CAL_ENABLE, code: 0x0042, args: [track_mask], reply: [track_mask]}
   - {name: TRACK_CAL_GET,  code: 0x0043, reply: [track_mask]}
+  - {name: CAL_INIT_MASK_SET, code: 0x0044, args: [init_cal_mask], reply: [init_cal_mask], desc: "Init cal mask for the next INIT / PROFILE_LOAD / USE_CASE_SET re-init; 0xFFFFFFFF = default. Allowed before INIT"}
+  - {name: CAL_INIT_MASK_GET, code: 0x0045, reply: [init_cal_mask]}
+  - {name: TRACK_CAL_STATUS, code: 0x0046, args: [track_cal], desc: "track_cal = one tracking cal bit (ORX1_QEC 0x04 ... TX2_QEC 0x80). metric: Tx QEC correction metric / ORx QEC self-check IRR in dB / Tx LOL correction metric", reply: [error_code, percent_complete, metric, iter_count, update_count, pending_mask]}
+  - {name: TRACK_CAL_RUN_WINDOW, code: 0x0047, args: [ms], desc: "Drop the ORx enable for ms so Tx tracking cals (Tx QEC / Tx LOL) can run, then enable ORx again", job: true}
   # profile
   - {name: PROFILE_LIST,   code: 0x0050, reply: [count, "names:str32[count]"]}
   - {name: PROFILE_LOAD,   code: 0x0051, args: [name:str32], job: true, desc: "Re-runs steps 2-8"}

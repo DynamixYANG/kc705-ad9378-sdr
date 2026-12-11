@@ -11,7 +11,8 @@
 #   - Each block's register at +0x00 is BLOCK_ID (RO): [31:16] two ASCII chars tag, [15:0] block version.
 #   - 64-bit values are a _LO / _HI pair. Reading _LO latches _HI, so read LO first, then HI.
 #     Writing _HI then _LO commits the 64-bit value on the _LO write.
-#   - access: ro (read only), rw (read/write), wo (write only, reads 0), rc (read, write any value to clear),
+#   - access: ro (read only), rw (read/write), wo (write only, reads 0), rc (counter: reads do not clear it;
+#     write any value to clear),
 #     w1p (write 1 to pulse; reads 0). Firmware-owned registers are rw from the MicroBlaze and
 #     should be treated as ro by hosts; they are marked owner: fw.
 #   - "reset" is the value after FPGA configuration.
@@ -61,8 +62,9 @@ blocks:
           - {name: SC12,     bits: "3",  desc: "sc12 wire format supported"}
           - {name: TDD,      bits: "4",  desc: "TDD controller present"}
           - {name: FFT,      bits: "5",  desc: "FPGA spectrum (FFT) mode present"}
+          - {name: RESAMP,   bits: "6",  desc: "Halfband rate conversion present (TX.INTERP, ORX.DECIM: x/÷ 2, 4, 8)"}
           - {name: NUM_TX,   bits: "11:8",  desc: "Number of Tx channels"}
-          - {name: NUM_ORX,  bits: "15:12", desc: "Number of ORx channels"}
+          - {name: NUM_ORX,  bits: "15:12", desc: "Number of ORx streams (1: the AD9378-2 runs one ORx path, input chosen with RPC ORX_SELECT)"}
       - {name: DNA_LO,        offset: 0x20, access: ro, desc: "Device DNA bits 31:0 (used as serial)"}
       - {name: DNA_HI,        offset: 0x24, access: ro, desc: "Device DNA bits 56:32"}
       - {name: SAMPLE_RATE,   offset: 0x28, access: rw, owner: fw, desc: "Current JESD sample rate in Hz, written by kc705-cfgd after profile load"}
@@ -112,6 +114,8 @@ blocks:
       - {name: RX_PKTS,       offset: 0x40, access: ro, desc: "UDP packets received (all ports)"}
       - {name: TX_PKTS,       offset: 0x44, access: ro, desc: "UDP packets sent"}
       - {name: DROPS,         offset: 0x48, access: rc, desc: "UDP packets dropped (bad header, FIFO full)"}
+      - {name: C2H_LEVEL,     offset: 0x4C, access: ro, desc: "Bytes in the PCIe C2H clock-crossing FIFO (64 KB), between the ORx framer and the XDMA"}
+      - {name: C2H_HWM,       offset: 0x50, access: rc, desc: "Highest C2H_LEVEL since cleared (write any value: restarts from the current level)"}
 
   - name: TIME
     base: 0x00002000
@@ -160,13 +164,20 @@ blocks:
         fields:
           - {name: RUNNING,   bits: "0"}
           - {name: IN_BURST,  bits: "1", desc: "Between SOB and EOB"}
-      - {name: UNDERFLOWS,    offset: 0x14, access: rc, desc: "FIFO ran dry inside a burst"}
+      - {name: UNDERFLOWS,    offset: 0x14, access: rc, desc: "Times the Tx FIFO ran dry inside a burst: one count per dry spell, however long (not per clock). Accumulates; write any value to clear"}
       - {name: LATE,          offset: 0x18, access: rc, desc: "Packets dropped because their timestamp had passed"}
       - {name: EOB_ACKS,      offset: 0x1C, access: ro, desc: "Bursts completed (EOB sample sent to DAC)"}
       - {name: SEQ_ERRS,      offset: 0x20, access: rc, desc: "Sequence number gaps on received Tx packets"}
       - {name: FIFO_LEVEL,    offset: 0x24, access: ro, desc: "Bytes currently in the Tx FIFO"}
       - {name: FIFO_SIZE,     offset: 0x28, access: ro, desc: "Tx FIFO capacity in bytes (credit window for UDP)"}
       - {name: LAST_SEQ,      offset: 0x2C, access: ro, desc: "Seq of last Tx packet accepted"}
+      - name: INTERP
+        offset: 0x30
+        access: rw
+        reset: 0
+        desc: "Halfband interpolation between the host stream and the DAC: host rate = SYS.SAMPLE_RATE / 2^LOG2. Change only while the engine and burst playback are stopped. Timestamps stay in device ticks; host sample k of a burst is at ts + k * 2^LOG2."
+        fields:
+          - {name: LOG2, bits: "1:0", desc: "0 off, 1 x2, 2 x4, 3 x8 (39-tap halfbands, image rejection > 70 dB)"}
 
   - name: ORX
     base: 0x00004000
@@ -182,7 +193,7 @@ blocks:
           - {name: ENABLE, bits: "0", desc: "Run the stream engine"}
           - {name: FLUSH,  bits: "1", desc: "Drop FIFO contents (self clearing)"}
           - {name: TIMED,  bits: "2", desc: "Start at START_TIME instead of immediately"}
-      - {name: CHAN_MASK,     offset: 0x08, access: rw, reset: 0x3}
+      - {name: CHAN_MASK,     offset: 0x08, access: rw, reset: 0x1, desc: "ORx stream slots; only bits below SYS.CAPS.NUM_ORX stick (bit 0 on AD9378-2)"}
       - {name: FORMAT,        offset: 0x0C, access: rw, reset: 0}
       - name: STATUS
         offset: 0x10
@@ -190,13 +201,14 @@ blocks:
         fields:
           - {name: RUNNING,   bits: "0"}
           - {name: DONE,      bits: "1", desc: "Finite capture of NUM_SAMPS completed"}
-      - {name: OVERFLOWS,     offset: 0x14, access: rc, desc: "Samples lost because the FIFO was full (event count)"}
-      - {name: PKT_BYTES,     offset: 0x18, access: rw, reset: 65536, desc: "Payload bytes per ORx packet for PCIe (multiple of 16); UDP uses XPORT.UDP_PAYLOAD"}
+          - {name: OVF,       bits: "2", desc: "Sticky: a packet was dropped since OVERFLOWS was last cleared"}
+      - {name: OVERFLOWS,     offset: 0x14, access: rc, desc: "Packets dropped because the payload FIFO could not take a whole packet (seq still advances; the next kept packet has DISCONT)"}
+      - {name: PKT_BYTES,     offset: 0x18, access: rw, reset: 65504, desc: "Payload bytes per ORx packet for PCIe (multiple of 16; at most 65504, so header + payload fit one 64 KB XDMA C2H descriptor); UDP uses XPORT.UDP_PAYLOAD"}
       - {name: START_TIME_LO, offset: 0x1C, access: rw}
       - {name: START_TIME_HI, offset: 0x20, access: rw}
       - {name: NUM_SAMPS_LO,  offset: 0x24, access: rw, desc: "Samples per channel to capture, 0 = continuous"}
       - {name: NUM_SAMPS_HI,  offset: 0x28, access: rw}
-      - {name: FIFO_LEVEL,    offset: 0x2C, access: ro}
+      - {name: FIFO_LEVEL,    offset: 0x2C, access: ro, desc: "Bytes in the ORx payload FIFO (512 KB)"}
       - name: SRC
         offset: 0x30
         access: rw
@@ -204,6 +216,15 @@ blocks:
         desc: Data source select (debug)
         fields:
           - {name: SEL, bits: "1:0", desc: "0 JESD ORx, 1 internal ramp, 2 Tx loopback (digital), 3 DDR3 readback"}
+      - name: DECIM
+        offset: 0x34
+        access: rw
+        reset: 0
+        desc: "Halfband decimation between the ADC and the host stream / DDR3 capture: host rate = SYS.SAMPLE_RATE / 2^LOG2. Needs one ORx slot (CHAN_MASK = 1). Timestamps stay in device ticks, corrected for filter delay; samples are 2^LOG2 ticks apart."
+        fields:
+          - {name: LOG2, bits: "1:0", desc: "0 off, 1 /2, 2 /4, 3 /8 (39-tap halfbands, alias rejection > 69 dB)"}
+      - {name: LOST_SAMPS,    offset: 0x38, access: rc, desc: "Samples per channel dropped with those packets (at the host rate)"}
+      - {name: FIFO_HWM,      offset: 0x3C, access: rc, desc: "Highest FIFO_LEVEL since cleared (write any value: restarts from the current level)"}
 
   - name: BURST
     base: 0x00005000
@@ -321,17 +342,56 @@ blocks:
       - {name: LOCK,          offset: 0xFF8, access: rw, desc: "Advisory owner token: write own token when 0, read back to confirm, write 0 to release"}
       - {name: BLOCK_ID,      offset: 0xFFC, access: ro, reset: 0x4D420001}
 
+  - name: PANEL
+    base: 0x00009000
+    tag: "PN"
+    version: 1
+    desc: >
+      KC705 front panel, driven by the FPGA logic (rtl/panel/status_panel.v). LEDs GPIO_LED_0..7:
+      0 PCIe link up, 1 Tx JESD in sync (AD9378 SYNC~ high), 2 ORx JESD in sync (FPGA SYNC~ high),
+      3 Tx data to the DAC, 4 ORx data from the ADC (3/4 stretched to >= 50 ms), 5 SFP link up,
+      6 error latched (2 Hz blink), 7 heartbeat (JESD device clock running).
+      LCD, every second: "TX  dddd.dd MB/s" / "ORX dddd.dd MB/s" (TX_RATE / ORX_RATE); while ERRORS is
+      non-zero it alternates every second with "ERR TXJ ORJ PCIE" / "UF SEQ LATE OVF" (latched ones shown).
+      ERRORS clear on a write or on the centre push button (GPIO_SW_C).
+    regs:
+      - {name: BLOCK_ID,      offset: 0x00, access: ro, reset: 0x504E0001}
+      - name: CTRL
+        offset: 0x04
+        access: rw
+        reset: 0
+        desc: Hand the LEDs / LCD back to the MicroBlaze GPIOs (axi_gpio bits 16:9, axi_gpio_lcd)
+        fields:
+          - {name: LED_FW,  bits: "0", desc: "LEDs from the firmware GPIO"}
+          - {name: LCD_FW,  bits: "1", desc: "LCD from the firmware axi_gpio_lcd"}
+      - name: ERRORS
+        offset: 0x08
+        access: rc
+        desc: Latched errors since the last clear (write any value, or press GPIO_SW_C)
+        fields:
+          - {name: TXJ,   bits: "0", desc: "Tx JESD lost sync / resynced (SYNC~ low after being up 1 ms)"}
+          - {name: ORJ,   bits: "1", desc: "ORx JESD lost sync / resynced"}
+          - {name: PCIE,  bits: "2", desc: "PCIe link went down"}
+          - {name: UF,    bits: "3", desc: "Tx FIFO ran dry inside a burst (TX.UNDERFLOWS)"}
+          - {name: SEQ,   bits: "4", desc: "Tx sequence gap or bad packet (TX.SEQ_ERRS)"}
+          - {name: LATE,  bits: "5", desc: "Tx packet dropped as late (TX.LATE)"}
+          - {name: OVF,   bits: "6", desc: "ORx packet dropped (ORX.OVERFLOWS)"}
+      - {name: TX_RATE,       offset: 0x0C, access: ro, desc: "Tx JESD-side bytes of the enabled channels sent to the DAC in the last second (after TX.INTERP)"}
+      - {name: ORX_RATE,      offset: 0x10, access: ro, desc: "ORx JESD-side bytes of the enabled channels taken into the stream in the last second (before ORX.DECIM)"}
+      - {name: LEDS,          offset: 0x14, access: ro, desc: "Current panel LED pattern, bit n = GPIO_LED_n"}
+
   - name: ADI
     base: 0x00010000
     tag: "AD"
     version: 1
     desc: >
       ADI IP cores, mapped for read-only debug by hosts; writes belong to kc705-cfgd.
-      Each sub-window is 4 KB with the ADI core's own register layout (no BLOCK_ID convention).
+      Each sub-window has the ADI core's own register layout (no BLOCK_ID convention). The JESD (16 KB)
+      and TPL (8 KB) cores decode their whole AXI address, so each window is that size and aligned to it.
     regs:
       - {name: TX_XCVR,       offset: 0x0000, access: ro, window: 0x1000, desc: "axi_adxcvr (Tx)"}
       - {name: RX_XCVR,       offset: 0x1000, access: ro, window: 0x1000, desc: "axi_adxcvr (ORx)"}
-      - {name: TX_JESD,       offset: 0x2000, access: ro, window: 0x1000, desc: "axi_jesd204_tx"}
-      - {name: RX_JESD,       offset: 0x3000, access: ro, window: 0x1000, desc: "axi_jesd204_rx"}
-      - {name: TX_TPL,        offset: 0x4000, access: ro, window: 0x1000, desc: "ad_ip_jesd204_tpl_dac"}
-      - {name: RX_TPL,        offset: 0x5000, access: ro, window: 0x1000, desc: "ad_ip_jesd204_tpl_adc"}
+      - {name: TX_TPL,        offset: 0x2000, access: ro, window: 0x2000, desc: "ad_ip_jesd204_tpl_dac"}
+      - {name: TX_JESD,       offset: 0x4000, access: ro, window: 0x4000, desc: "axi_jesd204_tx"}
+      - {name: RX_JESD,       offset: 0x8000, access: ro, window: 0x4000, desc: "axi_jesd204_rx"}
+      - {name: RX_TPL,        offset: 0xC000, access: ro, window: 0x2000, desc: "ad_ip_jesd204_tpl_adc"}

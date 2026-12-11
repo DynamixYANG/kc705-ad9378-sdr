@@ -37,8 +37,10 @@ Payload starts at byte 32 (128-bit aligned).
 ### PCIe (XDMA)
 
 * Registers: `/dev/xdmaN_user` (AXI-Lite BAR), mmap'd.
-* ORx: `/dev/xdmaN_c2h_0`; every `read()` returns exactly one packet (TLAST at end of packet).
-  Packet payload size is `ORX.PKT_BYTES`.
+* ORx: `/dev/xdmaN_c2h_0`. The FPGA ends each packet with TLAST, but the host treats the reads as a byte
+  stream and frames packets by their headers: a packet longer than one C2H descriptor (64 KB) comes back
+  split and padded, and data left in the C2H path by an earlier stream comes first (dropped up to the
+  first SOB packet). Packet payload size is `ORX.PKT_BYTES`, at most 65504 so a packet fits one descriptor.
 * Tx: `/dev/xdmaN_h2c_0`; every `write()` is one packet. Flow control is PCIe back-pressure.
 * `c2h_1` / `h2c_1` are reserved (second stream / burst load).
 
@@ -86,7 +88,7 @@ Opcodes and status codes: `docs/regmap/rpc.yaml`.
 5. Read `MBOX.RESP_BUF`: word 0 = `[31:16] seq, [15:0] status`, word 1 = number of reply words, then the reply.
 6. Release the lock (write 0) when finished with a sequence of calls.
 
-Long operations (INIT, PROFILE_LOAD, CAL_RUN, JESD_PRBS, JESD_RELINK, XCVR_EYESCAN) reply `JOB_STARTED`
+Long operations (INIT, PROFILE_LOAD, CAL_RUN, TRACK_CAL_RUN_WINDOW, JESD_PRBS, JESD_RELINK, XCVR_EYESCAN) reply `JOB_STARTED`
 with reply[0] = job id; poll `JOB_STATUS`. The bring-up step is also published in `SYS.RADIO_STATE`
 so `kc705ctl status` works even when the firmware is wedged.
 

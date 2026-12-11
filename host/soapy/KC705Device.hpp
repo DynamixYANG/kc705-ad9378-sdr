@@ -12,6 +12,7 @@
 
 #include "kc705/Burst.hpp"
 #include "kc705/Device.hpp"
+#include "kc705/Link.hpp"
 
 class KC705Device : public SoapySDR::Device {
 public:
@@ -117,8 +118,10 @@ public:
 private:
     struct StreamHandle;
     void refreshProfile();
+    static unsigned popcount(uint32_t v) { return unsigned(__builtin_popcount(v)); }
     void checkChannel(const int direction, const size_t channel) const;
     uint32_t trackBit(const int direction, const size_t channel, bool iq) const;
+    uint32_t orxInput() const; // ORx input feeding RX channel 0
     void setTrack(uint32_t bit, bool on);
     void burstLoadFile(const std::string &path);
     void burstCaptureFile(const std::string &path);
@@ -128,9 +131,23 @@ private:
     std::unique_ptr<kc705::Device> dev_;
     std::unique_ptr<kc705::BurstManager> burst_;
     kc705::Ranges ranges_;
+    size_t numOrx_ = 1; // SYS.CAPS.NUM_ORX: ORx streams (1 on the AD9378-2)
     std::vector<kc705::ProfileInfo> profiles_;
     kc705::ProfileInfo active_;
-    double rate_ = 0;
+    kc705::UseCaseInfo useCase_;
+    kc705::LinkInfo link_; // host link capacity, limits continuous streaming (not DDR3 bursts)
+    // Highest host rate (profile rate / 2^n, FPGA interpolation / decimation) that streams in sc16 for both
+    // directions of use case u; 0 when none fits (DDR3 burst only).
+    double maxHostRate(double profileRate, const kc705::UseCaseInfo &u) const;
+    std::string rateLabel(double profileRate, const kc705::UseCaseInfo &u) const; // "", " (stream <= x MSPS)", ...
+    std::string streamRates() const; // read-only setting stream_rates
+    unsigned maxLog2() const;        // 3 with the FPGA resampler, else 0
+    unsigned &log2For(int direction) { return direction == SOAPY_SDR_TX ? txLog2_ : rxLog2_; }
+    unsigned log2For(int direction) const { return direction == SOAPY_SDR_TX ? txLog2_ : rxLog2_; }
+    double hostRate(int direction) const { return rate_ / double(1u << log2For(direction)); }
+    std::vector<std::string> useCases_;
+    double rate_ = 0; // profile (converter / JESD) rate; hardware time ticks run at this rate
+    unsigned txLog2_ = 0, rxLog2_ = 0; // FPGA Tx interpolation / ORx decimation, host rate = rate_ / 2^n
     uint8_t wireFormat_ = 0;
     std::string clockSource_ = "internal", timeSource_ = "internal";
     StreamHandle *rxStream_ = nullptr;

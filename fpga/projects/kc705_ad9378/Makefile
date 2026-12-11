@@ -7,6 +7,10 @@
 
 PROJECT_NAME := ad9378_kc705
 
+# parallel out-of-context IP synthesis. Override from the environment (ADI_MAX_OOC_JOBS=4 make), not as a
+# make argument: ADI project-xilinx.mk turns command-line variables into a project variant directory.
+export ADI_MAX_OOC_JOBS ?= 8
+
 ADI_HDL := ../../ext/adi-hdl
 
 M_DEPS += ad9378_bd.tcl

@@ -7,6 +7,7 @@ Checks, with register access through AXI-Lite and packets through the XDMA AXI-S
   * DDR3 burst: upload over the Tx stream, triggered play + capture (loopback), readback as ORx packets
 """
 import importlib.util
+import os
 import logging
 import random
 
@@ -61,6 +62,9 @@ class TB:
             getattr(dut, f"adc_data_{k}").value = 0
         dut.dna.value = 0x1_0203_0405_0607
         dut.pps_ext.value = 0
+        dut.jesd_tx_sync.value = 1
+        dut.jesd_orx_sync.value = 1
+        dut.panel_btn.value = 0
         dut.calib_done.value = 1
         self.h2c = StreamSource(dut, dut.pcie_clk, "s_h2c")
         self.c2h = None
@@ -175,6 +179,157 @@ async def test_orx_ramp(dut):
 
 
 @cocotb.test()
+async def test_orx_overflow_indicators(dut):
+    """Continuous ORx stream with the host (C2H sink) stalled: whole packets are dropped and every
+    indicator says so: STATUS.OVF, OVERFLOWS, LOST_SAMPS, FIFO_HWM / C2H_HWM / C2H_LEVEL, and in-band
+    seq gaps + DISCONT once the host reads again."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    pkt_bytes = 4096
+    await tb.wr("ORX.SRC", 1)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr("ORX.PKT_BYTES", pkt_bytes)
+    await tb.wr64("ORX.NUM_SAMPS", 0)
+    assert not (await tb.rd("ORX.STATUS")) & 4
+    tb.c2h.ready_prob = 0.0                                  # host stalled
+    await tb.wr("ORX.CTRL", 1)
+    for _ in range(100000):                                 # 8 B/clock (1 channel): > 512 + 64 KB
+        await RisingEdge(dut.dev_clk)
+    st = await tb.rd("ORX.STATUS")
+    ovf = await tb.rd("ORX.OVERFLOWS")
+    lost = await tb.rd("ORX.LOST_SAMPS")
+    hwm = await tb.rd("ORX.FIFO_HWM")
+    c2h = await tb.rd("XPORT.C2H_LEVEL")
+    c2h_hwm = await tb.rd("XPORT.C2H_HWM")
+    dut._log.info("stalled: STATUS 0x%x OVERFLOWS %d LOST_SAMPS %d FIFO_HWM %d C2H_LEVEL %d C2H_HWM %d",
+                  st, ovf, lost, hwm, c2h, c2h_hwm)
+    assert st & 4 and ovf > 0
+    # every dropped packet loses a whole slot: PKT_BYTES / 16 words x 4 samples (1 channel); the counters are
+    # read a few clocks apart while drops continue, so allow one packet of slack
+    assert abs(lost - ovf * pkt_bytes // 4) <= pkt_bytes // 4, (lost, ovf)
+    assert hwm > 512 * 1024 - 3 * pkt_bytes, hwm               # payload FIFO (512 KB) filled
+    assert c2h > 60 * 1024 and c2h_hwm >= c2h, (c2h, c2h_hwm)  # C2H FIFO (64 KB) full
+    # clears
+    await tb.wr("ORX.OVERFLOWS", 0)
+    await tb.wr("ORX.LOST_SAMPS", 0)
+    await tb.wr("ORX.FIFO_HWM", 0)
+    await tb.wr("XPORT.C2H_HWM", 0)
+    assert await tb.rd("ORX.LOST_SAMPS") < 3 * pkt_bytes // 4
+    # host reads again: the stream resumes with a seq gap and DISCONT
+    tb.c2h.ready_prob = 1.0
+    # what was queued (512 KB + 64 KB = about 144 packets of 4 KB) comes first, then the gap
+    pkts = await tb.packets(200, timeout_us=4000)
+    seqs = [h["seq"] for h, _ in pkts]
+    gaps = [(a, b) for a, b in zip(seqs, seqs[1:]) if b != a + 1]
+    assert gaps, seqs[:40]
+    for a, b in gaps:
+        h = next(h for h, _ in pkts if h["seq"] == b)
+        assert h["discont"] == 1, (a, b)
+    await tb.wr("ORX.CTRL", 0)
+    for _ in range(2000):
+        await RisingEdge(dut.dev_clk)
+    await tb.wr("ORX.OVERFLOWS", 0)
+    assert not (await tb.rd("ORX.STATUS")) & 4
+    lvl = await tb.rd("ORX.FIFO_LEVEL")
+    await tb.wr("ORX.FIFO_HWM", 0)
+    assert await tb.rd("ORX.FIFO_HWM") <= max(lvl, 16), lvl
+    tb.c2h.packets.clear()
+    await tb.wr("ORX.SRC", 0)
+
+
+@cocotb.test()
+async def test_orx_decim_full_rate(dut):
+    """ORX.DECIM /2 and /4 with 64 KB packets (PKT_BYTES = 65504, the PCIe default) and a host that keeps up:
+    every packet arrives, no overflow. (With a 128 KB payload FIFO only one such packet fit, and the next
+    slot was dropped whenever the framer had not yet started reading the previous one: half rate.)"""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    assert await tb.rd("ORX.PKT_BYTES") == 65504
+    await tb.wr("ORX.SRC", 1)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr64("ORX.NUM_SAMPS", 0)
+    for log2 in (1, 2):
+        await tb.wr("ORX.DECIM", log2)
+        await tb.wr("ORX.OVERFLOWS", 0)
+        await tb.wr("ORX.CTRL", 1)
+        pkts = await tb.packets(3, timeout_us=4000)
+        seqs = [h["seq"] for h, _ in pkts]
+        ovf = await tb.rd("ORX.OVERFLOWS")
+        dut._log.info("decim /%d: seqs %s, discont %s, OVERFLOWS %d", 1 << log2, seqs,
+                      [h["discont"] for h, _ in pkts], ovf)
+        assert seqs == [seqs[0], seqs[0] + 1, seqs[0] + 2] and not any(h["discont"] for h, _ in pkts[1:])
+        assert all(h["length"] == 65504 for h, _ in pkts)
+        assert ovf == 0
+        await tb.wr("ORX.CTRL", 0)
+        for _ in range(3000):
+            await RisingEdge(dut.dev_clk)
+        tb.c2h.packets.clear()
+    await tb.wr("ORX.DECIM", 0)
+    await tb.wr("ORX.SRC", 0)
+
+
+PANEL_HZ = 25000   # panel "second" = 25000 pkt clocks (100 us)
+
+
+async def panel_windows(dut, n):
+    """Per-"second" (tx_rate, orx_rate) of the front panel for the next n windows."""
+    out = []
+    while len(out) < n:
+        await RisingEdge(dut.pkt_clk)
+        if int(dut.u_panel.sec_tick.value):
+            await RisingEdge(dut.pkt_clk)
+            await RisingEdge(dut.pkt_clk)
+            out.append((int(dut.u_panel.tx_rate.value), int(dut.u_panel.orx_rate.value)))
+    return out
+
+
+@cocotb.test()
+async def test_front_panel(dut):
+    """PANEL: ORx rate of a full-rate 2-channel stream, Tx bytes of one burst, LEDs, error latch and clear."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    assert await tb.rd("PANEL.BLOCK_ID") == 0x504E0001
+    await tb.wr("ORX.SRC", 1)
+    await tb.wr("ORX.PKT_BYTES", 4096)
+    await tb.wr64("ORX.NUM_SAMPS", 0)
+    await tb.wr("ORX.CTRL", 1)
+    w = await panel_windows(dut, 3)
+    # 100 us of 245.76 MHz device clock, one 16-byte word per clock (2 channels, no decimation)
+    exp = round(100e-6 * 245.76e6) * 16
+    assert abs(w[-1][1] - exp) <= exp // 500, (w, exp)   # window edges follow a CDC snapshot: a few clocks of jitter
+    assert await tb.rd("PANEL.ORX_RATE") == w[-1][1]
+    leds = await tb.rd("PANEL.LEDS")
+    assert leds & 0b0001_0111 == 0b0001_0111, f"PCIe, Tx/ORx JESD, ORx data: {leds:08b}"
+    await tb.wr("ORX.CTRL", 0)
+    tb.c2h.packets.clear()
+
+    # Tx: one untimed burst of 64 words, counted at 16 bytes each (no interpolation)
+    await tb.wr("TX.CTRL", 1)
+    rng = random.Random(3)
+    tb.send_tx([rng.getrandbits(128) | 1 for _ in range(64)])
+    w = await panel_windows(dut, 3)
+    assert sum(t for t, _ in w) == 64 * 16, w
+    await tb.wr("TX.CTRL", 0)
+
+    # errors: ORx JESD loses sync -> ORJ latched, LED 2 off, LED 6 blinking; cleared by a write
+    assert await tb.rd("PANEL.ERRORS") == 0
+    dut.jesd_orx_sync.value = 0
+    for _ in range(20):
+        await RisingEdge(dut.pkt_clk)
+    assert await tb.rd("PANEL.ERRORS") == 0b10
+    assert (await tb.rd("PANEL.LEDS")) & 0b100 == 0
+    await tb.wr("PANEL.ERRORS", 0)
+    assert await tb.rd("PANEL.ERRORS") == 0
+    dut.jesd_orx_sync.value = 1
+    await tb.wr("PANEL.CTRL", 3)
+    assert dut.panel_led_fw.value == 1 and dut.panel_lcd_fw.value == 1
+    await tb.wr("PANEL.CTRL", 0)
+
+
+@cocotb.test()
 async def test_tx_loopback(dut):
     tb = TB(dut)
     await tb.reset()
@@ -258,20 +413,182 @@ async def test_burst_play_capture_readback(dut):
     assert await tb.rd("BURST.ERR_COUNT") == 0
 
 
+@cocotb.test()
+async def test_burst_readback_backpressure(dut):
+    """DDR3 readback larger than the ORx FIFO while the host stalls, then reads slowly: the readback waits on
+    the packetizer's room signal (registered, one clock late) and nothing is lost, duplicated or reordered."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    tb.c2h.ready_prob = 0.0                                     # host stalled: the ORx FIFO fills
+    nbytes = 640 * 1024                                         # > 512 KB ORx FIFO
+    rng = random.Random(21)
+    data = bytes(rng.getrandbits(8) for _ in range(nbytes))
+    tb.ram.write(0x40000, data)
+    await tb.wr("BURST.ORX_BASE", 0x40000)
+    await tb.wr("BURST.ORX_LEN", nbytes)
+    await tb.wr("ORX.FIFO_HWM", 0)
+    await tb.wr("BURST.CTRL", 1 << 4)                          # READBACK
+    prev = -1
+    for _ in range(400):                                       # fill until the level stops rising
+        await Timer(2, "us")
+        lvl = await tb.rd("ORX.FIFO_LEVEL")
+        if lvl == prev:
+            break
+        prev = lvl
+    assert lvl > 128 * 1024, lvl
+    await Timer(20, "us")                                      # readback held off by room for a while
+    assert await tb.rd("ORX.FIFO_LEVEL") == lvl, "readback should be waiting on room"
+    tb.c2h.ready_prob = 0.5
+    npk = -(-nbytes // 65504)
+    pkts = await tb.packets(npk, timeout_us=4000)
+    seqs = [h["seq"] for h, _ in pkts]
+    assert seqs == list(range(seqs[0], seqs[0] + npk)), seqs
+    assert not any(h["discont"] for h, _ in pkts) and pkts[-1][0]["eob"]
+    got = [w for _, p in pkts for w in p][: nbytes // 16]
+    want = m.bytes_to_words(data)
+    bad = [i for i, (a, b) in enumerate(zip(got, want)) if a != b]
+    assert len(got) == len(want) and not bad, (len(got), len(want), bad[:8])
+    assert await tb.rd("ORX.OVERFLOWS") == 0 and await tb.rd("BURST.ERR_COUNT") == 0
+
+
+@cocotb.test()
+async def test_resample_loopback(dut):
+    """Streamed Tx through TX.INTERP x2/x4/x8 (1 and 2 Tx channels) and the digital loopback: a Tx impulse
+    sent for time T reaches the DAC at T + 1 (the interpolators' delays are odd), seen through the
+    undecimated ORx path (exact stamps). Then x2 with ORX.DECIM /2: also stamped T + 1."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    await tb.wr("ORX.SRC", 2)
+    await tb.wr("ORX.PKT_BYTES", 512)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr("TX.CTRL", 1)
+    for log2, txmask, olog2 in ((1, 1, 0), (2, 1, 0), (3, 1, 0), (1, 3, 0), (2, 3, 0), (3, 3, 0), (1, 1, 1)):
+        D = 1 << log2
+        Do = 1 << olog2
+        await tb.wr("TX.CHAN_MASK", txmask)
+        await tb.wr("TX.INTERP", log2)
+        await tb.wr("ORX.DECIM", olog2)
+        assert await tb.rd("TX.INTERP") == log2 and await tb.rd("ORX.DECIM") == olog2
+        T = ((await tb.now()) + 8000) & ~63
+        words = [30000] + [0] * 63                  # host sample 0 of Tx ch0 = impulse, rest zero
+        tb.send_tx(words, ts=T)
+        nsamp = 512
+        await tb.wr64("ORX.NUM_SAMPS", nsamp)
+        await tb.wr64("ORX.START_TIME", T - 200)
+        await tb.wr("ORX.CTRL", 0b101)
+        pkts = await tb.packets(nsamp * 4 // 512)
+        samples = []
+        for h, ws in pkts:
+            assert h["chan_mask"] == 1
+            for k, w in enumerate(ws):
+                for j in range(4):
+                    v = (w >> (32 * j)) & 0xFFFF
+                    samples.append((h["ts"] + (4 * k + j) * Do, v - 0x10000 if v & 0x8000 else v))
+        ts = [t for t, _ in samples]
+        assert all(b - a == Do for a, b in zip(ts, ts[1:]))
+        assert len(samples) == nsamp
+        pk = max(samples, key=lambda p: abs(p[1]))
+        dut._log.info("loopback x%d mask %d /%d: impulse sent for %d, peak %d stamped %d (T%+d)", D, txmask, Do,
+                      T, pk[1], pk[0], pk[0] - T)
+        assert pk[0] - T == 1, (log2, txmask, olog2, pk, T)
+        assert pk[1] > 10000
+        await tb.wr("ORX.CTRL", 0)
+        for _ in range(200):
+            await RisingEdge(dut.dev_clk)
+    await tb.wr("TX.INTERP", 0)
+    await tb.wr("ORX.DECIM", 0)
+    await tb.wr("TX.CHAN_MASK", 3)
+
+
+@cocotb.test()
+async def test_burst_align(dut):
+    """Burst play + capture through the digital loopback, as the bring-up align test: 1 Tx and 1 ORx slot,
+    immediate trigger, a triangular marker centred on host sample 64. Same rate x1/x2/x4/x8 at 3 arm phases:
+    the marker centroid comes back at capture index 64. Mixed rates (Tx x1 with ORx /2../8, Tx x2..x8 with
+    ORx x1) check each side's timestamps on its own. All to within 1 device tick."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    nw = 512
+    wave = [0] * nw
+    for t in range(57, 72):
+        a = 16000 - 2000 * abs(t - 64)
+        wave[t] = ((-a & 0xFFFF) << 16) | (a & 0xFFFF)
+    tb.ram.write(0x10000, b"".join(x.to_bytes(4, "little") for x in wave))
+    await tb.wr("TX.CHAN_MASK", 1)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr("ORX.SRC", 2)
+    res = {}
+    combos = [(a, a, ph) for a in (0, 1, 2, 3) for ph in range(3)]
+    combos += [(0, 1, 0), (0, 2, 0), (0, 3, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)]
+    for log2, olog2, ph in combos:
+        D, Do = 1 << log2, 1 << olog2
+        await tb.wr("TX.INTERP", log2)
+        await tb.wr("ORX.DECIM", olog2)
+        await tb.wr("BURST.CTRL", 2)                     # abort
+        await tb.wr("BURST.CTRL", 0)
+        await tb.wr("BURST.TX_BASE", 0x10000)
+        await tb.wr("BURST.TX_LEN", nw * 4)
+        await tb.wr("BURST.TX_REPEAT", 1)
+        await tb.wr("BURST.ORX_BASE", 0x40000)
+        ol = max(1024, 1024 * D // Do)
+        await tb.wr("BURST.ORX_LEN", ol)
+        await tb.wr("BURST.MODE", 0b111)                 # play + capture, immediate
+        for _ in range(ph * 3 + log2):
+            await RisingEdge(dut.dev_clk)
+        await tb.wr("BURST.CTRL", 1)
+        await tb.wr("BURST.CTRL", 0)
+        for _ in range(400):
+            if (await tb.rd("BURST.STATUS")) & 4:
+                break
+            await Timer(200, "ns")
+        assert (await tb.rd("BURST.STATUS")) & 4
+        cap = tb.ram.read(0x40000, ol)
+        iv = []
+        for k in range(ol // 4):
+            v = int.from_bytes(cap[4 * k:4 * k + 2], "little")
+            iv.append(v - 0x10000 if v & 0x8000 else v)
+        pw = [x * x for x in iv]
+        c = sum(k * p for k, p in enumerate(pw)) / sum(pw)
+        # marker time from the capture's own stamps vs. its DAC time (first played sample + 64 samples)
+        t0, s0 = int(dut.u_burst.cap_t0.value), int(dut.u_burst.cap_time.value)
+        off = s0 + c * Do - (t0 + 64 * D)
+        dut._log.info("align Tx x%d ORx /%d phase %d: centroid %.3f, offset %.2f ticks", D, Do, ph, c, off)
+        if log2 == olog2:
+            assert s0 == t0, (s0, t0)                    # capture starts on the first played sample
+        res[(log2, olog2, ph)] = off
+    await tb.wr("TX.INTERP", 0)
+    await tb.wr("ORX.DECIM", 0)
+    await tb.wr("ORX.SRC", 0)
+    await tb.wr("TX.CHAN_MASK", 3)
+    bad = {k: v for k, v in res.items() if abs(v) > 1.0}
+    assert not bad, bad
+
+
 def test_dp_core():
     E, X = ETH, AXIS
     eth = ["eth_mac_10g_fifo", "eth_mac_10g", "axis_xgmii_rx_64", "axis_xgmii_tx_64", "lfsr", "eth_axis_rx",
            "eth_axis_tx", "udp_complete_64", "udp_64", "udp_ip_rx_64", "udp_ip_tx_64", "ip_complete_64", "ip_64",
            "ip_eth_rx_64", "ip_eth_tx_64", "ip_arb_mux", "arp", "arp_cache", "arp_eth_rx", "arp_eth_tx",
            "eth_arb_mux", "udp_checksum_gen_64"]
-    axis = ["axis_async_fifo", "axis_async_fifo_adapter", "axis_adapter", "axis_fifo", "arbiter",
+    axis = ["axis_async_fifo", "axis_async_fifo_adapter", "axis_adapter", "axis_fifo", "axis_register", "arbiter",
             "priority_encoder", "axis_arb_mux", "sync_reset"]
     rtl = ["kc705_dp_core.v", "regs/kc705_regs.v", "common/cdc.v", "dp/orx_packetizer.v", "dp/tx_engine.v",
            "dp/sc12_pack.v", "dp/sc12_unpack.v", "dp/timekeeper.v", "dp/tdd_ctrl.v", "dp/credit_gen.v",
            "dp/transport_mux.v", "dp/iq_chan.v", "burst/burst_engine.v", "burst/burst_dma.v",
-           "xport/udp_xport.v", "xport/udp_ctrl.v"]
+           "xport/udp_xport.v", "xport/udp_ctrl.v",
+           "dsp/hb_mac.v", "dsp/hb_dec.v", "dsp/hb_int.v", "dsp/orx_decim.v", "dsp/tx_interp.v",
+           "panel/status_panel.v", "panel/lcd_hd44780.v"]
     run("kc705_dp_core", [RTL / f for f in rtl] + [E / f"{n}.v" for n in eth] + [X / f"{n}.v" for n in axis],
-        "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500})
+        "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500, "PANEL_CLK_HZ": PANEL_HZ,
+                                    # 2 ORx slots to exercise the generic packer; the AD9378-2 image uses
+                                    # the default CAPS (1 ORx stream), covered by test_kc705_regs
+                                    "CAPS": 0x0000225F,
+                                    **({"ORX_FIFO_WORDS": int(os.environ["ORX_FIFO_WORDS"])}
+                                       if os.environ.get("ORX_FIFO_WORDS") else {})},
+        includes=[RTL / "common", RTL / "dsp"])
 
 
 if __name__ == "__main__":

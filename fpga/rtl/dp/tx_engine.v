@@ -16,8 +16,8 @@
 `timescale 1ns/1ps
 `default_nettype none
 module tx_engine #(
-  parameter FIFO_WORDS  = 8192,      // 128 KB payload FIFO (credit window for UDP)
-  parameter HDR_DEPTH   = 64,
+  parameter FIFO_WORDS  = 8192,      // payload FIFO, 128-bit words (dp_core: 16384 = 256 KB; credit window for UDP)
+  parameter HDR_DEPTH   = 256,      // packet headers in flight (256 KB of 1 KB packets)
   parameter LATE_MARGIN = 64         // samples
 ) (
   // packet side
@@ -38,7 +38,7 @@ module tx_engine #(
   input  wire         enable,            // clk domain; low = flush everything
   input  wire         fmt_sc12,
   input  wire         load_mode,
-  input  wire [63:0]  time_now,
+  input  wire [63:0]  time_now,          // advances by SPC = 2 every clock (timekeeper)
   output wire [127:0] m_axis_tdata,      // to util_upack2
   output wire         m_axis_tvalid,
   input  wire         m_axis_tready,
@@ -50,12 +50,18 @@ module tx_engine #(
   output reg          underflow_pulse,
   output reg          late_pulse,
   output reg          eob_pulse,
-  output reg          consumed_pulse     // one packet header consumed (credit interval)
+  output reg          consumed_pulse,    // one packet header consumed (credit interval)
+  output wire         word_taken         // a payload word went to the DAC this clock (front-panel rate)
 );
   localparam LW = $clog2(FIFO_WORDS);
   assign fifo_size_bytes = FIFO_WORDS * 16;
 
-  wire dev_rst = rst | !enable;
+  // registered (and replicated by synthesis) instead of a combinational OR fanning out to every reset
+  (* max_fanout = 128 *) reg dev_rst = 1'b1;
+  always @(posedge clk) dev_rst <= rst | !enable;
+  // time_now of the next clock, registered: the 64-bit time compares below start from registers
+  reg [63:0] t_next = 64'd0;
+  always @(posedge clk) t_next <= time_now + 64'd4;
   wire pkt_flush;                       // dev_rst seen in the packet domain
   sync_reset #(.N(4)) u_prst (.clk(pkt_clk), .rst(pkt_rst | dev_rst), .out(pkt_flush));
 
@@ -198,19 +204,26 @@ module tx_engine #(
   wire        down_ready;        // unpack / out FIFO / load can take a word
   wire        d_fire = (dstate == D_PAY) && pq_tvalid && down_ready;
   wire        d_last = d_fire && (d_left == 28'd1);
-  wire        is_late = hh_time && ($signed(hh_ts - time_now) < $signed(LATE_MARGIN));
+  // late check one clock ahead: valid when the header at the FIFO head was already there last clock
+  reg         late_r = 1'b0, hh_ok = 1'b0;
+  wire        is_late = hh_time && late_r;
   // chain the next header of an open burst on the last beat (no bubble)
   wire        chain = d_last && !d_eob && !d_load && hq_tvalid && (hh_beats != 0) && !load_mode;
 
   always @(*) begin
     hq_pop = 1'b0;
-    if (dstate == D_IDLE && hq_tvalid) begin
+    if (dstate == D_IDLE && hq_tvalid && hh_ok) begin
       if (load_mode) hq_pop = 1'b1;
       else if (!burst_open && is_late) hq_pop = 1'b1;
       else if (!(!burst_open && hh_time && gate_pending)) hq_pop = 1'b1;
     end
     if (chain) hq_pop = 1'b1;
     pq_pop = d_fire || ((dstate == D_DROP) && pq_tvalid);
+  end
+
+  always @(posedge clk) begin
+    late_r <= $signed(hh_ts - t_next) < $signed(LATE_MARGIN);
+    hh_ok  <= hq_tvalid && !hq_pop && !dev_rst;
   end
 
   always @(posedge clk) begin
@@ -314,10 +327,14 @@ module tx_engine #(
     .status_depth(), .status_depth_commit(), .status_overflow(), .status_bad_frame(), .status_good_frame());
 
   // ---------------- time gate / DAC side ----------------
-  reg  gate_armed;
+  // gate_ts_o is loaded one clock before the gate arms, so gate_lt (time_now < gate_ts_o) is a register
+  reg  gate_armed, gate_loaded;
   reg  [63:0] gate_ts_o;
-  wire gated = o_tvalid && o_tag[0] && (gate_armed ? (time_now < gate_ts_o) : gate_pending);
+  reg  gate_lt = 1'b1;
+  always @(posedge clk) gate_lt <= t_next < gate_ts_o;
+  wire gated = o_tvalid && o_tag[0] && (gate_armed ? gate_lt : gate_pending);
   wire take  = m_axis_tready && o_tvalid && !gated;
+  assign word_taken = take;
   wire gate_taken = take && o_tag[0] && gate_armed;
   assign o_tready      = take;
   assign m_axis_tvalid = 1'b1;
@@ -331,12 +348,14 @@ module tx_engine #(
       in_burst   <= 1'b0;
       starving   <= 1'b0;
       gate_armed <= 1'b0;
+      gate_loaded <= 1'b0;
     end else begin
-      if (gate_pending && !gate_armed && !gate_taken) begin
-        gate_armed <= 1'b1;
-        gate_ts_o  <= gate_ts;
+      if (gate_pending && !gate_loaded && !gate_armed && !gate_taken) begin
+        gate_loaded <= 1'b1;
+        gate_ts_o   <= gate_ts;
       end
-      if (gate_taken) gate_armed <= 1'b0;
+      if (gate_loaded && !gate_armed && !gate_taken) gate_armed <= 1'b1;
+      if (gate_taken) begin gate_armed <= 1'b0; gate_loaded <= 1'b0; end
       if (take) begin
         starving <= 1'b0;
         if (o_tag[0]) in_burst <= 1'b1;

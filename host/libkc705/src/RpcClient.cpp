@@ -208,6 +208,51 @@ std::pair<uint32_t, int32_t> RpcClient::getOrxGain(uint32_t chan)
     return {at(r, 0), int32_t(at(r, 1))};
 }
 
+void RpcClient::orxSelect(uint32_t input, double timeoutS, const std::function<void(uint32_t)> &progress)
+{
+    callJob(KC705_OP_ORX_SELECT, {input}, timeoutS, progress);
+}
+
+std::pair<uint32_t, bool> RpcClient::orxInput()
+{
+    RpcReply r = call(KC705_OP_ORX_INPUT);
+    return {at(r, 0), at(r, 1) != 0};
+}
+
+std::vector<std::string> RpcClient::useCaseList()
+{
+    RpcReply r = call(KC705_OP_USE_CASE_LIST);
+    std::vector<std::string> out;
+    uint32_t n = at(r, 0);
+    for (uint32_t i = 0; i < n; i++) out.push_back(getStr(r.words, 1 + 8 * i));
+    return out;
+}
+
+UseCaseInfo RpcClient::useCaseInfo(const std::string &name)
+{
+    std::vector<uint32_t> a;
+    putStr(a, name);
+    RpcReply r = call(KC705_OP_USE_CASE_INFO, a);
+    UseCaseInfo u;
+    u.name = getStr(r.words, 0);
+    u.txMask = at(r, 8);
+    u.orxEnable = at(r, 9) != 0;
+    u.orxLo = at(r, 10);
+    u.initCals = at(r, 11);
+    u.trackCals = at(r, 12);
+    u.profile = getStr(r.words, 13);
+    return u;
+}
+
+void RpcClient::useCaseSet(const std::string &name, const std::string &profile, double timeoutS,
+                           const std::function<void(uint32_t)> &progress)
+{
+    std::vector<uint32_t> a;
+    putStr(a, name);
+    putStr(a, profile);
+    callJob(KC705_OP_USE_CASE_SET, a, timeoutS, progress);
+}
+
 Ranges RpcClient::ranges()
 {
     RpcReply r = call(KC705_OP_GET_RANGES);

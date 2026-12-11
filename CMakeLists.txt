@@ -24,6 +24,7 @@ endif()
 # Firmware RPC core + simulated radio, compiled for the host (used by the device model)
 add_library(kc705_cfgd_sim STATIC
     firmware/kc705-cfgd/src/rpc_server.c
+    firmware/kc705-cfgd/src/use_case.c
     firmware/kc705-cfgd/src/radio_sim.c)
 target_include_directories(kc705_cfgd_sim PUBLIC common/include firmware/kc705-cfgd/src)
 
@@ -38,6 +39,7 @@ add_library(kc705 STATIC
     host/libkc705/src/Burst.cpp
     host/libkc705/src/UdpTransport.cpp
     host/libkc705/src/PcieTransport.cpp
+    host/libkc705/src/Link.cpp
     host/sim/DeviceModel.cpp
     host/sim/MockTransport.cpp)
 target_include_directories(kc705 PUBLIC host/libkc705/include common/include PRIVATE host/sim)
@@ -71,8 +73,9 @@ if(KC705_BUILD_TESTS)
             host/tests/test_stream.cpp
             host/tests/test_burst.cpp
             host/tests/test_udp.cpp
-            host/tests/test_pcie.cpp)
-        target_include_directories(kc705_tests PRIVATE host/sim)
+            host/tests/test_pcie.cpp
+            host/tests/test_link.cpp)
+        target_include_directories(kc705_tests PRIVATE host/sim host/libkc705/src)
         target_link_libraries(kc705_tests kc705 GTest::gtest_main)
         target_compile_definitions(kc705_tests PRIVATE KC705_SIM_PATH="$<TARGET_FILE:kc705-sim>")
         add_dependencies(kc705_tests kc705-sim)

@@ -9,6 +9,7 @@
 #include "kc705/RpcClient.hpp"
 #include "kc705/Stream.hpp"
 #include "kc705/Transport.hpp"
+#include "kc705/kc705_regmap.h"
 
 namespace kc705 {
 
@@ -43,6 +44,13 @@ public:
     uint64_t timeNow();                  // TIME.NOW
     void setTime(uint64_t ticks, bool atNextPps);
     uint64_t lastPpsTime();
+
+    // FPGA halfband rate conversion (SYS.CAPS.RESAMP): host rate = sampleRate() / 2^log2, log2 0..3.
+    // Applies to streams and DDR3 bursts; set it while both are stopped. Decimation needs one ORx slot.
+    bool hasResampler() const { return hasCap(KC705_SYS_CAPS_RESAMP_MASK); }
+    void setRateLog2(unsigned txLog2, unsigned orxLog2);
+    unsigned txRateLog2();
+    unsigned orxRateLog2();
 
     std::unique_ptr<RxStream> makeRx(const std::vector<size_t> &chans, HostFormat hf, uint8_t wireFormat, uint32_t payloadBytes = 0);
     std::unique_ptr<TxStream> makeTx(const std::vector<size_t> &chans, HostFormat hf, uint8_t wireFormat);

@@ -27,7 +27,7 @@ TEST(Rpc, BootsReady)
     EXPECT_TRUE(s.ready);
     EXPECT_EQ(s.step, KC705_STEP_READY);
     EXPECT_EQ(s.jesdFlags, 3u);
-    EXPECT_EQ(dev.sampleRate(), 122880000.0);
+    EXPECT_EQ(dev.sampleRate(), 245760000.0);
     uint32_t rs = dev.transport().read32(KC705_SYS_RADIO_STATE);
     EXPECT_TRUE(rs & KC705_SYS_RADIO_STATE_READY_MASK);
     EXPECT_EQ(dev.transport().read32(KC705_XPORT_SEL), uint32_t(KC705_TRANSPORT_PCIE));
@@ -84,10 +84,12 @@ TEST(Rpc, ProfilesAndLoad)
     auto m = model();
     Device dev(makeMockTransport(m));
     auto names = dev.rpc().profileList();
-    ASSERT_EQ(names.size(), 4u);
-    EXPECT_EQ(names[0], "tx122_orx122");
+    ASSERT_EQ(names.size(), 3u); // 122.88 MSPS dropped: 2.4576 Gb/s lanes are below the Talise minimum
+    EXPECT_EQ(names[0], "tx245_orx245");
     auto p = dev.rpc().profileInfo("tx491_orx491");
     EXPECT_EQ(p.sampleRate, 491520000u);
+    EXPECT_EQ(p.txBw, 450000000u);
+    EXPECT_EQ(p.orxBw, 450000000u);
     EXPECT_EQ(p.laneRateKhz, 9830400u); // 9.8304 Gb/s per lane
     dev.rpc().profileLoad("tx491_orx491");
     EXPECT_EQ(dev.sampleRate(), 491520000.0);
@@ -161,6 +163,27 @@ TEST(Rpc, TrackCals)
     EXPECT_EQ(dev.rpc().trackCalGet(), 0xFCu);
     EXPECT_EQ(dev.rpc().trackCalEnable(0x0C), 0x0Cu);
     EXPECT_EQ(m->radio().track_mask, 0x0Cu);
+
+    // init cal mask for the next init, 0xFFFFFFFF restores the use case default
+    EXPECT_EQ(dev.rpc().call(KC705_OP_CAL_INIT_MASK_SET, {0x400}).words[0], 0x400u);
+    EXPECT_EQ(dev.rpc().call(KC705_OP_CAL_INIT_MASK_GET).words[0], 0x400u);
+    EXPECT_EQ(dev.rpc().call(KC705_OP_CAL_INIT_MASK_SET, {0xFFFFFFFFu}).words[0], (uint32_t)KC705_DEFAULT_INIT_CALS);
+
+    // Tx QEC tracking is pending until an ORx-off window lets it run
+    dev.rpc().trackCalEnable(KC705_TRACK_TX1_QEC | KC705_TRACK_ORX1_QEC);
+    auto st = dev.rpc().call(KC705_OP_TRACK_CAL_STATUS, {KC705_TRACK_TX1_QEC}).words;
+    ASSERT_EQ(st.size(), 6u);
+    EXPECT_EQ(st[3], 0u);
+    EXPECT_TRUE(st[5] & KC705_TRACK_TX1_QEC);
+    RpcReply r = dev.rpc().call(KC705_OP_TRACK_CAL_RUN_WINDOW, {1000});
+    ASSERT_EQ(r.status, KC705_RPC_ST_JOB_STARTED);
+    dev.rpc().waitJob(r.words[0], 2.0);
+    st = dev.rpc().call(KC705_OP_TRACK_CAL_STATUS, {KC705_TRACK_TX1_QEC}).words;
+    EXPECT_GT(st[3], 0u);
+    EXPECT_EQ(st[1], 100u);
+    EXPECT_EQ(st[5], 0u);
+    EXPECT_THROW(dev.rpc().call(KC705_OP_TRACK_CAL_STATUS, {0x0C}), RpcError); // one cal at a time
+    EXPECT_THROW(dev.rpc().call(KC705_OP_TRACK_CAL_RUN_WINDOW, {0}), RpcError);
 }
 
 TEST(Rpc, RejectsWrongImage)
@@ -181,4 +204,118 @@ TEST(Rpc, RejectsWrongImage)
     auto bad = std::make_unique<Bad>();
     bad->in = std::move(t);
     EXPECT_THROW(Device d(std::move(bad)), Error);
+}
+
+// AD9378-2: one ORx path; the input switches live up to 200 MHz ORx BW, otherwise the radio re-initialises
+TEST(Rpc, OrxSelect)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    auto in = dev.rpc().orxInput();
+    EXPECT_EQ(in.first, 0u);
+    EXPECT_TRUE(in.second); // tx245_orx245: 200 MHz ORx
+    dev.rpc().orxSelect(1);
+    EXPECT_EQ(dev.rpc().orxInput().first, 1u);
+    EXPECT_EQ(m->radio().orx_input, 1u);
+    EXPECT_TRUE(dev.rpc().status().ready);
+    EXPECT_THROW(dev.rpc().orxSelect(2), RpcError);
+
+    dev.rpc().profileLoad("tx491_orx491");
+    EXPECT_EQ(m->radio().orx_input, 1u); // kept across the re-init
+    in = dev.rpc().orxInput();
+    EXPECT_FALSE(in.second); // 450 MHz ORx: input fixed at init
+    std::vector<uint32_t> steps;
+    dev.rpc().orxSelect(0, 5.0, [&](uint32_t s) { steps.push_back(s); });
+    EXPECT_FALSE(steps.empty()); // went through the bring-up sequence again
+    EXPECT_EQ(m->radio().orx_input, 0u);
+    EXPECT_TRUE(dev.rpc().status().ready);
+}
+
+TEST(Rpc, OrxSelectBeforeInitIsApplied)
+{
+    auto m = model(false);
+    Device dev(makeMockTransport(m));
+    dev.rpc().orxSelect(1);
+    dev.rpc().init("tx491_orx491", 5.0);
+    EXPECT_EQ(m->radio().orx_input, 1u);
+    EXPECT_EQ(dev.rpc().orxInput().first, 1u);
+}
+
+TEST(Rpc, OneOrxStreamOnAd9378_2)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    EXPECT_EQ((dev.info().caps & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT, 1u);
+    EXPECT_EQ(dev.transport().read32(KC705_ORX_CHAN_MASK), 1u);
+    dev.transport().write32(KC705_ORX_CHAN_MASK, 3); // slot 1 does not exist
+    EXPECT_EQ(dev.transport().read32(KC705_ORX_CHAN_MASK), 1u);
+    EXPECT_THROW(dev.makeRx({1}, HostFormat::CS16, KC705_FORMAT_SC16, 4096), Error);
+    EXPECT_NO_THROW(dev.makeRx({0}, HostFormat::CS16, KC705_FORMAT_SC16, 4096));
+}
+
+TEST(Rpc, UseCasePresets)
+{
+    auto m = model();
+    Device dev(makeMockTransport(m));
+    auto &r = dev.rpc();
+    auto names = r.useCaseList();
+    ASSERT_EQ(names.size(), 5u);
+    EXPECT_EQ(names[0], "dpd_2t1r");
+    UseCaseInfo u = r.useCaseInfo();
+    EXPECT_EQ(u.name, "dpd_2t1r"); // boot default: both Tx, ORx on the Tx LO
+    EXPECT_EQ(u.txMask, 3u);
+    EXPECT_TRUE(u.orxEnable);
+    EXPECT_EQ(u.orxLo, uint32_t(KC705_LO_RF_PLL));
+    EXPECT_EQ(r.profileInfo().name, "tx245_orx245"); // boot keeps the default profile
+
+    // the AUX PLL belongs to the ARM unless the use case puts the ORx on it
+    try {
+        r.setLo(KC705_LO_AUX_LO, 1800000000ull);
+        FAIL() << "expected NOT_SUPPORTED";
+    } catch (const RpcError &e) {
+        EXPECT_EQ(e.status, KC705_RPC_ST_NOT_SUPPORTED);
+    }
+
+    r.useCaseSet("fdd_2t1r_split");
+    EXPECT_TRUE(r.status().ready);
+    u = r.useCaseInfo();
+    EXPECT_EQ(u.name, "fdd_2t1r_split");
+    EXPECT_EQ(u.orxLo, uint32_t(KC705_LO_AUX_LO));
+    EXPECT_EQ(r.trackCalGet(), u.trackCals);
+    EXPECT_EQ(r.profileInfo().name, "tx245_orx245");
+    r.setLo(KC705_LO_RF_PLL, 2140000000ull);
+    r.setLo(KC705_LO_AUX_LO, 1950000000ull);
+    EXPECT_EQ(r.getLo(KC705_LO_RF_PLL), 2140000000ull);
+    EXPECT_EQ(r.getLo(KC705_LO_AUX_LO), 1950000000ull);
+
+    // Tx only: no ORx, Tx2 off
+    r.useCaseSet("tx_only");
+    EXPECT_TRUE(r.status().ready);
+    r.setTxAtten(0, 10000);
+    EXPECT_THROW(r.setTxAtten(1, 10000), RpcError);
+    EXPECT_THROW(r.setOrxGainIndex(0, 245), RpcError);
+    EXPECT_THROW(r.orxSelect(1), RpcError);
+    EXPECT_EQ(r.trackCalGet(), 0u);
+
+    // ORx only, with an explicit profile override
+    r.useCaseSet("orx_only", "tx491_orx491");
+    EXPECT_EQ(r.profileInfo().name, "tx491_orx491");
+    EXPECT_THROW(r.setTxAtten(0, 10000), RpcError);
+    r.setOrxGainIndex(0, 245);
+
+    EXPECT_THROW(r.useCaseSet("nope"), RpcError);
+    EXPECT_THROW(r.useCaseSet("lp_1t1r", "nope"), RpcError);
+}
+
+TEST(Rpc, UseCaseBeforeInitIsApplied)
+{
+    auto m = model(false);
+    Device dev(makeMockTransport(m));
+    auto &r = dev.rpc();
+    r.useCaseSet("dpd_2t1r"); // recommended profile: 491.52 MSPS
+    EXPECT_FALSE(r.status().ready);
+    r.init("", 5.0);
+    EXPECT_TRUE(r.status().ready);
+    EXPECT_EQ(r.profileInfo().name, "tx491_orx491");
+    EXPECT_EQ(dev.sampleRate(), 491520000.0);
 }

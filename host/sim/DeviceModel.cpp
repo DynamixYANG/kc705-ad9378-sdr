@@ -30,7 +30,7 @@ DeviceModel::DeviceModel(const ModelOptions &opt) : opt_(opt), mbox_(1024, 0)
     uint32_t caps = opt_.caps;
     if (!caps)
         caps = KC705_SYS_CAPS_PCIE_MASK | KC705_SYS_CAPS_SFP_MASK | KC705_SYS_CAPS_DDR3_MASK | KC705_SYS_CAPS_SC12_MASK |
-               KC705_SYS_CAPS_TDD_MASK | (2u << KC705_SYS_CAPS_NUM_TX_SHIFT) | (2u << KC705_SYS_CAPS_NUM_ORX_SHIFT);
+               KC705_SYS_CAPS_TDD_MASK | KC705_SYS_CAPS_RESAMP_MASK | (2u << KC705_SYS_CAPS_NUM_TX_SHIFT) | (uint32_t(opt_.numOrx ? opt_.numOrx : 1) << KC705_SYS_CAPS_NUM_ORX_SHIFT);
     reg(KC705_SYS_FPGA_VERSION) = 0x00010000; // 0.1.0
     reg(KC705_SYS_GIT_HASH) = 0x00517000;
     reg(KC705_SYS_BUILD_TIME) = 1796774400;
@@ -179,6 +179,16 @@ void DeviceModel::write32(uint32_t addr, uint32_t v)
     }
 
     switch (addr) {
+    case KC705_ORX_CHAN_MASK: {
+        // as kc705_regs.v: only the ORx slots that exist (SYS.CAPS.NUM_ORX) stick
+        const uint32_t n = (readRaw(KC705_SYS_CAPS) & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT;
+        writeRaw(addr, v & (n >= 2 ? 3u : 1u));
+        return;
+    }
+    case KC705_TX_INTERP:
+    case KC705_ORX_DECIM:
+        writeRaw(addr, (readRaw(KC705_SYS_CAPS) & KC705_SYS_CAPS_RESAMP_MASK) ? (v & 3) : 0);
+        return;
     case KC705_XPORT_SEL:
         if (orxOn_ || txOn_) return; // takes effect only while stopped
         writeRaw(addr, v & 3);
@@ -261,29 +271,37 @@ bool DeviceModel::txSample(unsigned ch, uint64_t t, int16_t &i, int16_t &q)
     if (it == segs_.begin()) return false;
     --it;
     const Seg &s = it->second;
-    if (t >= s.start + s.len || !(s.mask & (1u << ch))) return false;
-    size_t k = size_t(t - s.start);
+    if (t >= s.end() || !(s.mask & (1u << ch))) return false;
+    size_t k = size_t((t - s.start) / s.stride);
     i = s.iq[ch][2 * k];
     q = s.iq[ch][2 * k + 1];
     return true;
 }
 
-void DeviceModel::genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<int16_t> *out)
+unsigned DeviceModel::numOrxStreams() const
+{
+    return (regs_.at(KC705_SYS_CAPS) & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT;
+}
+
+void DeviceModel::genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<int16_t> *out, uint64_t stride)
 {
     const double fs = sampleRate();
     const uint32_t src = readRaw(KC705_ORX_SRC) & 3;
     for (unsigned ch = 0; ch < 2; ch++) {
         if (!(mask & (1u << ch))) continue;
         out[ch].assign(2 * n, 0);
-        const double gainLin = std::pow(10.0, kc705_radio_sim_orx_gain_mdb(radio_.orx_index[ch]) / 20000.0);
-        const double txLin = std::pow(10.0, (opt_.loopbackDb - radio_.tx_atten_mdb[ch] / 1000.0) / 20.0) * gainLin;
+        // RF input behind this ORx slot: with one ORx stream (AD9378-2) it is the selected ORx1/ORx2 input,
+        // which the model couples to the Tx of the same number
+        const unsigned in = numOrxStreams() >= 2 ? ch : (radio_.orx_input & 1u);
+        const double gainLin = std::pow(10.0, kc705_radio_sim_orx_gain_mdb(radio_.orx_index[in]) / 20000.0);
+        const double txLin = std::pow(10.0, (opt_.loopbackDb - radio_.tx_atten_mdb[in] / 1000.0) / 20.0) * gainLin;
         const double amp = std::pow(10.0, opt_.toneDbfs / 20.0) * 32767.0 * gainLin;
         const double noiseAmp = opt_.noiseDbfs <= -150 ? 0.0 : std::pow(10.0, opt_.noiseDbfs / 20.0) * 32767.0;
         const double off = opt_.toneRfHz - double(radio_.lo_hz[0]);
         const bool toneOn = radio_.linked && std::fabs(off) < fs / 2;
         const double w = 2 * kPi * off / fs;
         for (size_t k = 0; k < n; k++) {
-            const uint64_t t = t0 + k;
+            const uint64_t t = t0 + k * stride;
             double I = 0, Q = 0;
             int16_t ti = 0, tq = 0;
             switch (src) {
@@ -299,11 +317,11 @@ void DeviceModel::genSamples(uint8_t mask, uint64_t t0, size_t n, std::vector<in
                 break;
             default: // RF model
                 if (toneOn) {
-                    const double ph = std::fmod(w * double(t), 2 * kPi) + (ch ? kPi / 2 : 0);
+                    const double ph = std::fmod(w * double(t), 2 * kPi) + (in ? kPi / 2 : 0);
                     I = amp * std::cos(ph);
                     Q = amp * std::sin(ph);
                 }
-                if (txSample(ch, t, ti, tq)) {
+                if (txSample(in, t, ti, tq)) {
                     I += ti * txLin;
                     Q += tq * txLin;
                 }
@@ -330,7 +348,7 @@ void DeviceModel::advanceTo(uint64_t t)
     while (!segs_.empty()) {
         auto it = segs_.begin();
         const Seg &s = it->second;
-        const uint64_t end = s.start + s.len;
+        const uint64_t end = s.end();
         if (end > t) break;
         if (s.eob) {
             reg(KC705_TX_EOB_ACKS)++;
@@ -353,6 +371,7 @@ DeviceModel::Seg DeviceModel::decodeSeg(const uint8_t *payload, size_t bytes, ui
     const size_t nCh = popcount(mask);
     if (!nCh) return s;
     s.len = wireTimes(fmt, nCh, bytes);
+    s.stride = txStride();
     std::vector<int16_t> tmp[2];
     void *outs[2] = {nullptr, nullptr};
     size_t w = 0;
@@ -400,7 +419,7 @@ void DeviceModel::consumeTx(const uint8_t *pkt, size_t n)
     }
     const bool eob = s.eob;
     s.start = start;
-    txNext_ = start + s.len;
+    txNext_ = s.end();
     txInBurst_ = !eob;
     segs_[start] = std::move(s);
     // With no ORx running in fast mode nothing else moves time: play a finished burst out immediately.
@@ -442,18 +461,19 @@ void DeviceModel::burstArm()
             Seg s = proto;
             s.start = t;
             s.eob = r + 1 == reps;
-            t += s.len;
+            t += s.len * s.stride;
             segs_[s.start] = std::move(s);
         }
     }
     if (mode & KC705_BURST_MODE_CAPTURE_MASK) {
-        capMask_ = uint8_t(readRaw(KC705_ORX_CHAN_MASK) & 3);
+        capMask_ = orxStride() > 1 ? uint8_t(1) : uint8_t(readRaw(KC705_ORX_CHAN_MASK) & 3);
         capFmt_ = uint8_t(readRaw(KC705_ORX_FORMAT) & 1);
         const size_t nCh = popcount(capMask_);
         const size_t q = wireTimeQuantum(capFmt_, nCh);
         size_t n = nCh ? wireTimes(capFmt_, nCh, readRaw(KC705_BURST_ORX_LEN)) / q * q : 0;
         std::vector<int16_t> s[2];
-        genSamples(capMask_, trig, n, s);
+        capStride_ = orxStride();
+        genSamples(capMask_, trig, n, s, capStride_);
         ddrOrx_.assign(wireBytes(capFmt_, nCh, n), 0);
         const void *ins[2];
         size_t w = 0;
@@ -461,9 +481,9 @@ void DeviceModel::burstArm()
             if (capMask_ & (1u << ch)) ins[w++] = s[ch].data();
         pack(ins, 0, HostFormat::CS16, n, capFmt_, nCh, ddrOrx_.data(), 0);
         capTrig_ = trig;
-        if (!opt_.realtime) advanceTo(trig + n);
+        if (!opt_.realtime) advanceTo(trig + n * capStride_);
     } else if (!opt_.realtime && !orxOn_ && !segs_.empty()) {
-        advanceTo(segs_.rbegin()->second.start + segs_.rbegin()->second.len);
+        advanceTo(segs_.rbegin()->second.end());
     }
     burstArmed_ = false;
     burstDone_ = true;
@@ -490,7 +510,7 @@ size_t DeviceModel::produceOrx(uint8_t *buf, size_t cap, uint32_t payloadBytes, 
         h.format = capFmt_;
         h.seq = orxSeq_++;
         h.length = uint32_t(bytes);
-        h.timestamp = capTrig_ + wireTimes(capFmt_, nCh, rbPos_);
+        h.timestamp = capTrig_ + wireTimes(capFmt_, nCh, rbPos_) * capStride_;
         if (orxFirst_) h.flags |= KC705_PKT_FLAG_SOB;
         orxFirst_ = false;
         std::memcpy(buf + KC705_PKT_HDR_BYTES, ddrOrx_.data() + rbPos_, bytes);
@@ -504,7 +524,9 @@ size_t DeviceModel::produceOrx(uint8_t *buf, size_t cap, uint32_t payloadBytes, 
         return KC705_PKT_HDR_BYTES + bytes;
     }
 
-    const uint8_t mask = uint8_t(readRaw(KC705_ORX_CHAN_MASK) & 3);
+    const uint64_t stride = orxStride();
+    // as orx_decim.v: decimation runs on ORx slot 0 only
+    const uint8_t mask = stride > 1 ? uint8_t(1) : uint8_t(readRaw(KC705_ORX_CHAN_MASK) & 3);
     const uint8_t fmt = uint8_t(readRaw(KC705_ORX_FORMAT) & 1);
     const size_t nCh = popcount(mask);
     if (!nCh) return 0;
@@ -524,8 +546,8 @@ size_t DeviceModel::produceOrx(uint8_t *buf, size_t cap, uint32_t payloadBytes, 
         const double fs = sampleRate() * opt_.speed;
         for (;;) {
             uint64_t cur = now();
-            if (cur >= orxNext_ + times) break;
-            double waitS = double(orxNext_ + times - cur) / fs;
+            if (cur >= orxNext_ + times * stride) break;
+            double waitS = double(orxNext_ + times * stride - cur) / fs;
             if (waitS * 1e6 > double(waitUs)) {
                 g.unlock();
                 std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
@@ -539,14 +561,14 @@ size_t DeviceModel::produceOrx(uint8_t *buf, size_t cap, uint32_t payloadBytes, 
     }
 
     if (pendingLost_) {
-        orxNext_ += pendingLost_;
+        orxNext_ += pendingLost_ * stride;
         pendingLost_ = 0;
         reg(KC705_ORX_OVERFLOWS)++;
         h.flags |= KC705_PKT_FLAG_DISCONT;
     }
 
     std::vector<int16_t> s[2];
-    genSamples(mask, orxNext_, times, s);
+    genSamples(mask, orxNext_, times, s, stride);
     const void *ins[2];
     size_t w = 0;
     for (unsigned ch = 0; ch < 2; ch++)
@@ -566,7 +588,7 @@ size_t DeviceModel::produceOrx(uint8_t *buf, size_t cap, uint32_t payloadBytes, 
         orxOn_ = false;
         writeRaw(KC705_ORX_CTRL, 0);
     }
-    orxNext_ += times;
+    orxNext_ += times * stride;
     if (orxFinite_) orxRemaining_ -= std::min<uint64_t>(orxRemaining_, times);
     advanceTo(opt_.realtime ? now() : orxNext_);
     kc705_pkt_encode(buf, &h);

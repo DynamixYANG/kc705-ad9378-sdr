@@ -19,7 +19,7 @@ BLK = {b["name"]: b for b in RM["blocks"]}
 
 # registers narrower than 32 bits without a field list
 WIDTH = {("XPORT", "MAC_HI"): 16, ("XPORT", "HOST_RX_PORT"): 16, ("XPORT", "HOST_TX_PORT"): 16,
-         ("TX", "FORMAT"): 1, ("ORX", "FORMAT"): 1, ("TX", "CHAN_MASK"): 2, ("ORX", "CHAN_MASK"): 2}
+         ("TX", "FORMAT"): 1, ("ORX", "FORMAT"): 1, ("TX", "CHAN_MASK"): 2, ("ORX", "CHAN_MASK"): 1}  # ORx: 1 slot (AD9378-2 image)
 # readback masks where the RTL deliberately differs from plain storage: FLUSH self-clears, sizes are
 # rounded to the 16-byte packet / 64-byte DDR3 granule
 READMASK = {("TX", "CTRL"): 0x1, ("ORX", "CTRL"): 0x5,

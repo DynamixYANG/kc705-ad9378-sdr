@@ -61,6 +61,27 @@ create_bd_port -dir O -from 3 -to 0 tdd_pins
 ad_connect pps_ext dp_core/pps_ext
 ad_connect tdd_pins dp_core/tdd_pins
 
+# KC705 front panel (dp_core status_panel): LEDs and LCD are driven by the FPGA logic; system_top hands
+# them back to the MicroBlaze GPIOs when PANEL.CTRL says so. The LCD GPIO therefore leaves the block
+# design as separate i/o/t ports instead of the base design's tri-state interface.
+create_bd_port -dir I jesd_tx_sync
+create_bd_port -dir I jesd_orx_sync
+create_bd_port -dir I panel_btn
+create_bd_port -dir O -from 7 -to 0 panel_led
+create_bd_port -dir O -from 6 -to 0 panel_lcd
+create_bd_port -dir O panel_led_fw
+create_bd_port -dir O panel_lcd_fw
+foreach p {jesd_tx_sync jesd_orx_sync panel_btn panel_led panel_lcd panel_led_fw panel_lcd_fw} {
+  ad_connect $p dp_core/$p
+}
+delete_bd_objs [get_bd_intf_nets -of_objects [get_bd_intf_ports gpio_lcd]] [get_bd_intf_ports gpio_lcd]
+create_bd_port -dir I -from 6 -to 0 gpio_lcd_i
+create_bd_port -dir O -from 6 -to 0 gpio_lcd_o
+create_bd_port -dir O -from 6 -to 0 gpio_lcd_t
+ad_connect gpio_lcd_i axi_gpio_lcd/gpio_io_i
+ad_connect gpio_lcd_o axi_gpio_lcd/gpio_io_o
+ad_connect gpio_lcd_t axi_gpio_lcd/gpio_io_t
+
 # DDR3 burst engine: one more master on the MIG interconnect (same DDR map as the MicroBlaze,
 # 0x8000_0000; the core adds DDR_BASE = 0x8400_0000 so the first 64 MB stay with the firmware)
 ad_mem_hp0_interconnect sys_200m_clk dp_core/m_axi
@@ -78,7 +99,7 @@ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:pcie_7x_mgt_rtl:1.0 
 
 ad_ip_instance xdma axi_xdma [list \
   mode_selection Advanced \
-  xlnx_ref_board KC705_REVC \
+  xlnx_ref_board KC705 \
   pl_link_cap_max_link_width X8 \
   pl_link_cap_max_link_speed 5.0_GT/s \
   ref_clk_freq 100_MHz \
@@ -92,8 +113,6 @@ ad_ip_instance xdma axi_xdma [list \
   axilite_master_scale Kilobytes \
   pciebar2axibar_axil_master 0x7C000000 \
   pf0_device_id 7038 \
-  pf0_class_code_base 11 \
-  pf0_sub_class_interface_menu Other_data_acquisition/signal_processing_controllers \
 ]
 ad_connect pcie_ref_clk axi_xdma/sys_clk
 ad_connect pcie_perst_n axi_xdma/sys_rst_n
@@ -119,6 +138,7 @@ create_bd_port -dir O sfp_tx_disable
 ad_ip_instance ten_gig_eth_pcs_pma sfp_pcs [list \
   base_kr BASE-R \
   SupportLevel 1 \
+  MDIO_Management false \
 ]
 ad_connect sfp_refclk_p sfp_pcs/refclk_p
 ad_connect sfp_refclk_n sfp_pcs/refclk_n
@@ -138,7 +158,7 @@ ad_ip_instance xlconstant sfp_cfg_vec [list CONST_WIDTH 536 CONST_VAL 0]
 ad_connect sfp_cfg_vec/dout sfp_pcs/configuration_vector
 ad_ip_instance xlconstant sfp_pmd_type [list CONST_WIDTH 3 CONST_VAL 5]   ;# 10GBASE-SR
 ad_connect sfp_pmd_type/dout sfp_pcs/pma_pmd_type
-connect_bd_intf_net [get_bd_intf_pins sfp_pcs/core_to_gt_drp] [get_bd_intf_pins sfp_pcs/gt_drp]
+connect_bd_intf_net [get_bd_intf_pins sfp_pcs/core_gt_drp_interface] [get_bd_intf_pins sfp_pcs/user_gt_drp_interface]
 ad_connect sfp_pcs/drp_req sfp_pcs/drp_gnt
 
 ad_connect eth_clk sfp_pcs/coreclk_out
@@ -164,24 +184,31 @@ ad_connect eth_clk axi_host_ic/aclk3
 ad_connect sys_cpu_resetn axi_host_ic/aresetn
 
 # S00: MicroBlaze, through one more port of the ADI CPU interconnect
+global sys_cpu_interconnect_index use_smartconnect
 set host_mi $sys_cpu_interconnect_index
 set_property CONFIG.NUM_MI [expr $host_mi + 1] [get_bd_cells axi_cpu_interconnect]
+if {$use_smartconnect == 0} {
+  ad_connect sys_cpu_clk axi_cpu_interconnect/M[format %02d $host_mi]_ACLK
+  ad_connect sys_cpu_resetn axi_cpu_interconnect/M[format %02d $host_mi]_ARESETN
+}
 ad_connect axi_cpu_interconnect/M[format %02d $host_mi]_AXI axi_host_ic/S00_AXI
 incr sys_cpu_interconnect_index
 # S01: PCIe BAR, S02: UDP control port
 ad_connect axi_xdma/M_AXI_LITE axi_host_ic/S01_AXI
 ad_connect dp_core/m_axil axi_host_ic/S02_AXI
 
-# slaves: {cell offset range}, offsets from docs/regmap/regmap.yaml (ADI block at +0x10000)
+# slaves: {cell offset range}, offsets from docs/regmap/regmap.yaml (ADI block at +0x10000).
+# Each ADI core decodes its full AXI address width (axi_jesd204 14 bits, TPL 13 bits), so its window
+# must be that size and aligned to it; a 4 KB window at 0x12000 made the JESD cores read back 0.
 set host_window_base 0x7C000000
 set host_slaves [list \
   dp_core                 0x00000 0x10000 \
   axi_ad9378_tx_xcvr      0x10000 0x1000 \
   axi_ad9378_orx_xcvr     0x11000 0x1000 \
-  axi_ad9378_tx_jesd      0x12000 0x1000 \
-  axi_ad9378_orx_jesd     0x13000 0x1000 \
-  tx_ad9378_tpl_core      0x14000 0x1000 \
-  rx_ad9378_orx_tpl_core  0x15000 0x1000 \
+  tx_ad9378_tpl_core      0x12000 0x2000 \
+  axi_ad9378_tx_jesd      0x14000 0x4000 \
+  axi_ad9378_orx_jesd     0x18000 0x4000 \
+  rx_ad9378_orx_tpl_core  0x1C000 0x2000 \
 ]
 set mi 0
 foreach {cell off rng} $host_slaves {
@@ -216,4 +243,4 @@ foreach space [list [get_bd_addr_spaces sys_mb/Data] \
 ad_ip_parameter axi_sysid_0 CONFIG.ROM_ADDR_BITS 9
 ad_ip_parameter rom_sys_0 CONFIG.PATH_TO_FILE "$mem_init_sys_file_path/mem_init_sys.txt"
 ad_ip_parameter rom_sys_0 CONFIG.ROM_ADDR_BITS 9
-sysid_gen_sys_init_file "TX:M=4 L=4 S=1 ORX:M=4 L=4 S=1 XDMA=GEN2X8 SFP=10GBASE-R"
+sysid_gen_sys_init_file "TX:M=4 L=4 S=1 ORX:M=2 L=2 S=1 XDMA=GEN2X8 SFP=10GBASE-R"

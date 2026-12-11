@@ -4,3 +4,4 @@ cocotbext-eth==0.1.28
 scapy==2.8.0
 pytest
 pyyaml
+numpy

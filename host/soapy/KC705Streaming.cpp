@@ -65,10 +65,23 @@ SoapySDR::Stream *KC705Device::setupStream(const int direction, const std::strin
     if (rxMode_ == "spectrum" && direction == SOAPY_SDR_RX)
         throw std::runtime_error("KC705: spectrum mode streams are not implemented yet; set rx_mode=iq");
     std::vector<size_t> chans = channelsIn.empty() ? std::vector<size_t>{0} : channelsIn;
+    if (direction == SOAPY_SDR_RX && !useCase_.orxEnable)
+        throw std::runtime_error("KC705: use case " + useCase_.name + " has no ORx");
+    if (direction == SOAPY_SDR_TX)
+        for (size_t c : chans)
+            if (c < 2 && !(useCase_.txMask & (1u << c)))
+                throw std::runtime_error("KC705: Tx" + std::to_string(c + 1) + " is off in use case " + useCase_.name);
     const auto hf = kc705::parseHostFormat(format);
     uint8_t wf = wireFormat_;
     auto it = args.find("wire_format");
     if (it != args.end()) wf = it->second == "sc12" ? KC705_FORMAT_SC12 : KC705_FORMAT_SC16;
+
+    // continuous streams must fit the host link (DDR3 bursts are not limited by it)
+    if (direction == SOAPY_SDR_RX && rxLog2_ && chans.size() > 1)
+        throw std::runtime_error("KC705: FPGA decimation carries one ORx stream");
+    const std::string over =
+        kc705::checkStreamFits(link_, direction == SOAPY_SDR_TX, hostRate(direction), chans.size(), wf, rate_);
+    if (!over.empty()) throw std::runtime_error("KC705: " + over);
 
     auto *h = new StreamHandle;
     h->direction = direction;

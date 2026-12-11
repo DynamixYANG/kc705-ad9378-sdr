@@ -15,7 +15,7 @@
 `default_nettype none
 module orx_packetizer #(
   parameter FIFO_WORDS = 8192,   // payload FIFO depth, 128-bit words (8192 = 128 KB)
-  parameter HDR_DEPTH  = 64,
+  parameter HDR_DEPTH  = 512,    // headers queued: limits buffering with small packets (512 x 4 KB > the payload FIFO)
   parameter WD_CYCLES  = 4096    // stop watchdog: no input for this long while stopping -> flush
 ) (
   input  wire         clk,
@@ -31,6 +31,7 @@ module orx_packetizer #(
   input  wire [1:0]   chan_mask,
   input  wire         fmt_sc12,
   input  wire [31:0]  pkt_bytes,
+  input  wire [1:0]   tpw_log2,      // samples are 2^tpw_log2 ticks apart (ORX.DECIM)
   input  wire [63:0]  time_now,      // time of the word arriving on the next cycle, minus 2 (start gate)
   input  wire [63:0]  s_time,        // timestamp of the first sample in s_data
   // samples
@@ -45,6 +46,7 @@ module orx_packetizer #(
   output wire         running,
   output reg          done,
   output reg          ovf_pulse,
+  output reg  [31:0]  lost_samps,    // free-running: samples per channel in dropped slots
   output wire [31:0]  fifo_level_bytes,
   output wire         has_room       // a whole slot fits: lossless sources (DDR3 readback) wait on this
 );
@@ -54,29 +56,63 @@ module orx_packetizer #(
   reg  [2:0]  state;
   reg         c_sc12;
   reg  [1:0]  c_mask;
-  reg  [3:0]  c_tpw;          // time increment per input word
+  reg  [5:0]  c_tpw;          // time increment per input word
+  reg  [63:0] start_m2 = 64'd0;   // start_time - 2, registered (start_time is static while armed)
+  always @(posedge clk) start_m2 <= (start_time < 64'd2) ? 64'd0 : start_time - 64'd2;
   reg  [31:0] c_win;          // input words per packet (multiple of 4 for sc12)
   reg  [63:0] c_total;        // input words for a finite capture, 0 = continuous
 
-  // ---- configuration arithmetic (registered, used in S_CFG) ----
-  wire        two_ch   = (chan_mask == 2'b11);
-  wire [15:0] y        = pkt_bytes[19:4];                    // 16-byte units, packets < 1 MB
-  wire [32:0] y_div3   = ({17'd0, y} * 33'h0AAAB) >> 17;      // exact floor(y/3) for 16-bit y
-  wire [31:0] win_sc12 = {y_div3[29:0], 2'b00};
-  wire [31:0] win_raw  = fmt_sc12 ? win_sc12 : {16'd0, y};
+  // ---- configuration arithmetic: a free-running 3-stage pipeline (timing at 245.76 MHz) ----
+  // The inputs are static registers while the engine is idle; S_IDLE waits CFG_SETTLE clocks with
+  // enable high before S_CFG loads the results, so a config written together with enable is seen.
+  localparam CFG_SETTLE = 4'd6;
   wire [31:0] win_max  = FIFO_WORDS / 2;
-  wire [31:0] win_cfg  = (win_raw == 0) ? (fmt_sc12 ? 32'd4 : 32'd1)
-                       : (win_raw > win_max) ? win_max : win_raw;
-  wire [63:0] tot_raw  = two_ch ? ((num_samps + 64'd1) >> 1) : ((num_samps + 64'd3) >> 2);
-  wire [63:0] tot_cfg  = fmt_sc12 ? ((tot_raw + 64'd3) & ~64'd3) : tot_raw;
+  // stage 1
+  reg         p1_sc12 = 1'b0, p1_two = 1'b0, p1_zero = 1'b0, p1_wz = 1'b0;
+  reg  [15:0] p1_y = 16'd0;
+  reg  [32:0] p1_ydiv3 = 33'd0;
+  reg  [63:0] p1_tot = 64'd0;
+  // stage 2
+  reg         p2_sc12 = 1'b0, p2_zero = 1'b0;
+  reg  [31:0] p2_win = 32'd1;
+  reg  [63:0] p2_tot = 64'd0;
+  // stage 3 (what S_CFG loads)
+  reg  [31:0] cfg_win = 32'd1, cfg_need = 32'd9;
+  reg         cfg_win1 = 1'b1;
+  reg  [63:0] cfg_tot = 64'd0;
+  reg  [5:0]  cfg_tpw = 6'd4;
+  always @(posedge clk) begin
+    p1_sc12  <= fmt_sc12;
+    p1_two   <= (chan_mask == 2'b11);
+    p1_zero  <= (num_samps == 64'd0);
+    p1_y     <= pkt_bytes[19:4];                                  // 16-byte units, packets < 1 MB
+    p1_ydiv3 <= ({17'd0, pkt_bytes[19:4]} * 33'h0AAAB) >> 17;     // exact floor(y/3) for 16-bit y
+    p1_wz    <= fmt_sc12 ? (pkt_bytes[19:4] < 16'd3) : (pkt_bytes[19:4] == 16'd0);
+    p1_tot   <= (chan_mask == 2'b11) ? ((num_samps + 64'd1) >> 1) : ((num_samps + 64'd3) >> 2);
+
+    p2_sc12  <= p1_sc12;
+    p2_zero  <= p1_zero;
+    if (p1_wz)
+      p2_win <= p1_sc12 ? 32'd4 : 32'd1;
+    else if (p1_sc12)
+      p2_win <= ({p1_ydiv3[29:0], 2'b00} > win_max) ? win_max : {p1_ydiv3[29:0], 2'b00};
+    else
+      p2_win <= ({16'd0, p1_y} > win_max) ? win_max : {16'd0, p1_y};
+    p2_tot   <= p1_sc12 ? ((p1_tot + 64'd3) & ~64'd3) : p1_tot;
+
+    cfg_win  <= p2_win;
+    cfg_need <= (p2_sc12 ? (p2_win >> 2) * 32'd3 : p2_win) + 32'd8;
+    cfg_win1 <= (p2_win == 32'd1);
+    cfg_tot  <= p2_zero ? 64'd0 : p2_tot;
+    cfg_tpw  <= ((chan_mask == 2'b11) ? 6'd2 : 6'd4) << tpw_log2;
+  end
+  reg  [3:0]  settle = 4'd0;
 
   // ---- slotting state ----
   reg  [31:0] w_in_pkt;       // input words in the open slot
-  reg  [31:0] slot_w;         // size of the open slot
   reg         slot_keep;
   reg  [63:0] slot_ts;
   reg         slot_discont;
-  reg  [63:0] words_total;
   reg  [63:0] ts_next;
   reg         ts_valid;
   reg  [31:0] seq;
@@ -92,21 +128,50 @@ module orx_packetizer #(
   wire        hdr_full_n;    // s_axis_tready of header FIFO
   wire [LW:0] free_words = FIFO_WORDS - pay_depth;
 
-  // ---- slot decisions for the current input word (combinational) ----
+  // ---- slot decisions for the current input word ----
+  // Everything on the path to the clock enables is a register or a short compare of registers
+  // (timing at 245.76 MHz): words left / words in the slot are down counters, the room check uses the
+  // full window size (precomputed in S_CFG) against a registered free-space count.
+  reg  [63:0] left;           // input words still to take in a finite capture (c_total - words taken)
+  reg  [31:0] slot_rem;       // words still to take in the open slot
+  reg  [31:0] len_next;       // payload bytes of the open slot after this word
+  reg  [31:0] c_bpw;          // payload bytes per input word: 16 (sc16) or 12 (sc12)
+  reg  [31:0] c_need;         // FIFO words a full slot needs, + 8
+  reg         c_win1;         // c_win == 1
+  reg         room_r = 1'b0, has_room_r = 1'b0, hdr_ok_r = 1'b0;
+  wire [$clog2(HDR_DEPTH):0] hdr_depth;
+  always @(posedge clk) begin
+    room_r     <= {{(32-LW-1){1'b0}}, free_words} >= c_need;
+    has_room_r <= {{(32-LW-1){1'b0}}, free_words} >= win_max + 32'd16;
+    // header FIFO has space for several more pushes: a register, so the downstream ready paths
+    // (burst readback) do not start at the FIFO's pointer synchronizers. The depth is ~2 clocks
+    // stale and at most one header is pushed per clock, so a margin of 8 is safe.
+    hdr_ok_r   <= hdr_full_n && (hdr_depth <= HDR_DEPTH - 8);
+  end
   wire        at_slot_start = (w_in_pkt == 32'd0);
-  wire [63:0] words_left    = c_total - words_total;
-  wire [31:0] this_w        = (c_total != 0 && words_left < {32'd0, c_win}) ? words_left[31:0] : c_win;
-  wire [31:0] this_wout     = c_sc12 ? ((this_w >> 2) * 3) : this_w;
-  wire        room          = ({{(32-LW-1){1'b0}}, free_words} >= this_wout + 32'd8) && hdr_full_n;
+  wire        left_lt_win   = (left[63:32] == 32'd0) && (left[31:0] < c_win);
+  wire [31:0] this_w        = (c_total != 0 && left_lt_win) ? left[31:0] : c_win;
+  wire        room          = room_r && hdr_ok_r;
   wire        keep_now      = at_slot_start ? room : slot_keep;
-  assign has_room = ({{(32-LW-1){1'b0}}, free_words} >= win_max + 32'd16) && hdr_full_n;
+  assign has_room = has_room_r && hdr_ok_r;
   wire        in_take_now   = keep_now;
   wire [31:0] w_next        = w_in_pkt + 32'd1;
-  wire        last_total    = (c_total != 0) && (words_total + 64'd1 == c_total);
+  wire        last_total    = (c_total != 0) && (left == 64'd1);
   wire        grp_end       = !c_sc12 || (w_in_pkt[1:0] == 2'd3);
-  wire        close_now     = (w_next == (at_slot_start ? this_w : slot_w)) || last_total || (stop_req && grp_end);
+  // a one-word slot closes on its first word: c_win == 1, or the capture's last word (last_total)
+  wire        close_now     = (at_slot_start ? c_win1 : (slot_rem == 32'd1)) || last_total || (stop_req && grp_end);
   wire        eob_now       = last_total || (stop_req && grp_end);
   wire        word_ok = (state == S_RUN) && s_valid && !(at_slot_start && (stop_req || !enable));
+
+  // ---- lost-sample count: input words of dropped slots x samples per channel in a word ----
+  reg drop_q = 1'b0, drop_2ch = 1'b0;
+  initial lost_samps = 32'd0;
+  always @(posedge clk) begin
+    drop_q   <= word_ok && !keep_now;
+    drop_2ch <= (c_mask == 2'b11);
+    if (rst) lost_samps <= 32'd0;
+    else if (drop_q) lost_samps <= lost_samps + (drop_2ch ? 32'd2 : 32'd4);
+  end
 
   // ---- data pipeline: one stage for both sc16 and sc12 ----
   wire [127:0] pk_data;
@@ -140,16 +205,25 @@ module orx_packetizer #(
       case (state)
         S_IDLE: begin
           done <= 1'b0;
-          if (enable && hdr_full_n) state <= S_CFG;   // FIFOs out of reset
+          // FIFOs out of reset, and the config pipeline has settled since enable went high
+          if (!enable) settle <= 4'd0;
+          else if (settle != CFG_SETTLE) settle <= settle + 4'd1;
+          if (enable && hdr_ok_r && settle == CFG_SETTLE) begin
+            state <= S_CFG;
+            settle <= 4'd0;
+          end
         end
         S_CFG: begin
           c_sc12  <= fmt_sc12;
           c_mask  <= (chan_mask == 2'b00) ? 2'b01 : chan_mask;
-          c_tpw   <= two_ch ? 4'd2 : 4'd4;
-          c_win   <= win_cfg;
-          c_total <= (num_samps == 0) ? 64'd0 : tot_cfg;
+          c_tpw   <= cfg_tpw;
+          c_win   <= cfg_win;
+          c_total <= cfg_tot;
+          left    <= cfg_tot;
+          c_bpw   <= fmt_sc12 ? 32'd12 : 32'd16;
+          c_need  <= cfg_need;
+          c_win1  <= cfg_win1;
           w_in_pkt <= 32'd0;
-          words_total <= 64'd0;
           ts_valid <= 1'b0;
           seq <= 32'd0;
           sob_pending <= 1'b1;
@@ -163,7 +237,7 @@ module orx_packetizer #(
         end
         S_WAIT: begin
           if (!enable) state <= S_IDLE;
-          else if (time_now + 64'd2 >= start_time) state <= S_RUN;  // first word in S_RUN has time >= start_time
+          else if (time_now >= start_m2) state <= S_RUN;  // first word in S_RUN has time >= start_time
         end
         S_RUN: begin
           if (!enable) stop_req <= 1'b1;
@@ -177,7 +251,8 @@ module orx_packetizer #(
           end else if (s_valid) begin
             wd_cnt <= 16'd0;
             if (at_slot_start) begin
-              slot_w       <= this_w;
+              slot_rem     <= this_w - 32'd1;
+              len_next     <= c_bpw + c_bpw;
               slot_keep    <= room;
               slot_ts      <= ts_valid ? ts_next : s_time;
               slot_discont <= discont_pending;
@@ -186,9 +261,13 @@ module orx_packetizer #(
                 discont_pending <= 1'b1;
               end
             end
-            ts_next  <= (ts_valid ? ts_next : s_time) + {60'd0, c_tpw};
+            ts_next  <= (ts_valid ? ts_next : s_time) + {58'd0, c_tpw};
             ts_valid <= 1'b1;
-            words_total <= words_total + 64'd1;
+            if (c_total != 0) left <= left - 64'd1;
+            if (!at_slot_start) begin
+              slot_rem <= slot_rem - 32'd1;
+              len_next <= len_next + c_bpw;
+            end
             w_in_pkt <= w_next;
             if (close_now) begin
               w_in_pkt <= 32'd0;
@@ -203,7 +282,7 @@ module orx_packetizer #(
                 hdr_word <= {2'd0, c_sc12, c_mask,
                              (at_slot_start ? discont_pending : slot_discont), eob_now, sob_pending,
                              (at_slot_start ? (ts_valid ? ts_next : s_time) : slot_ts),
-                             (c_sc12 ? w_next * 32'd12 : w_next * 32'd16),
+                             (at_slot_start ? c_bpw : len_next),
                              seq};
                 sob_pending <= 1'b0;
                 any_sent <= 1'b1;
@@ -272,7 +351,7 @@ module orx_packetizer #(
     .m_axis_tdata(hq_tdata), .m_axis_tkeep(), .m_axis_tvalid(hq_tvalid), .m_axis_tready(hq_tready),
     .m_axis_tlast(), .m_axis_tid(), .m_axis_tdest(), .m_axis_tuser(),
     .s_pause_req(1'b0), .s_pause_ack(), .m_pause_req(1'b0), .m_pause_ack(),
-    .s_status_depth(), .s_status_depth_commit(), .s_status_overflow(), .s_status_bad_frame(),
+    .s_status_depth(hdr_depth), .s_status_depth_commit(), .s_status_overflow(), .s_status_bad_frame(),
     .s_status_good_frame(), .m_status_depth(), .m_status_depth_commit(), .m_status_overflow(),
     .m_status_bad_frame(), .m_status_good_frame());
 

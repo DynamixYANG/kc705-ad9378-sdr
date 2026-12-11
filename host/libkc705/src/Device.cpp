@@ -122,8 +122,25 @@ uint64_t Device::lastPpsTime() { return read64(*t_, KC705_TIME_PPS_LAST_LO); }
 std::unique_ptr<RxStream> Device::makeRx(const std::vector<size_t> &chans, HostFormat hf, uint8_t wf, uint32_t payloadBytes)
 {
     if (wf == KC705_FORMAT_SC12 && !hasCap(KC705_SYS_CAPS_SC12_MASK)) throw Error("this FPGA image has no sc12 support");
+    size_t numOrx = (info_.caps & KC705_SYS_CAPS_NUM_ORX_MASK) >> KC705_SYS_CAPS_NUM_ORX_SHIFT;
+    if (numOrx < 1) numOrx = 1;
+    for (size_t c : chans)
+        if (c >= numOrx)
+            throw Error("ORx channel " + std::to_string(c) + " out of range: the image has " + std::to_string(numOrx) +
+                        " ORx stream(s) (AD9378-2: one ORx path, pick ORx1/ORx2 with orxSelect)");
     return std::make_unique<RxStream>(*t_, chans, hf, wf, payloadBytes);
 }
+
+void Device::setRateLog2(unsigned txLog2, unsigned orxLog2)
+{
+    if (txLog2 > 3 || orxLog2 > 3) throw Error("rate conversion factor must be 1, 2, 4 or 8");
+    if ((txLog2 || orxLog2) && !hasResampler()) throw Error("this FPGA image has no rate conversion (SYS.CAPS.RESAMP)");
+    t_->write32(KC705_TX_INTERP, txLog2);
+    t_->write32(KC705_ORX_DECIM, orxLog2);
+}
+
+unsigned Device::txRateLog2() { return t_->read32(KC705_TX_INTERP) & 3; }
+unsigned Device::orxRateLog2() { return t_->read32(KC705_ORX_DECIM) & 3; }
 
 std::unique_ptr<TxStream> Device::makeTx(const std::vector<size_t> &chans, HostFormat hf, uint8_t wf)
 {
