@@ -23,11 +23,12 @@ module kc705_dp_core #(
   parameter [31:0] DDR_SIZE     = 32'h3C00_0000,   // burst region size reported in BURST.DDR_SIZE
   parameter [31:0] DDR_BASE     = 32'h0000_0000,   // AXI address of burst offset 0
   parameter [31:0] AXI_WINDOW   = 32'h7C00_0000,   // where the host register window sits on the AXI map
-  parameter        TX_FIFO_WORDS  = 8192,
+  parameter        TX_FIFO_WORDS  = 16384,    // 256 KB: about 266 us of host data at 983 MB/s (x2)
   parameter        ORX_FIFO_WORDS = 32768,   // 512 KB: 7 packets of 64 KB (a slot needs room for a whole packet)
   parameter        BURST_FIFO_BYTES = 32768,
   parameter        CREDIT_KEEPALIVE = 250000,
-  parameter        LOAD_QUIET = 64                  // dev cycles of no load data before LOAD_DONE acts
+  parameter        LOAD_QUIET = 64,                 // dev cycles of no load data before LOAD_DONE acts
+  parameter        PANEL_CLK_HZ = 250000000         // pkt_clk rate for the panel's 1 s / LCD timing (scaled in sims)
 ) (
   // ---------------------------------------------------------------- clocks / resets
   input  wire         pkt_clk,
@@ -102,6 +103,14 @@ module kc705_dp_core #(
   input  wire         pps_ext,            // asynchronous PPS input
   output wire [3:0]   tdd_pins,           // dev_clk: {lna, pa, orx_en, tx_en}
   output wire [63:0]  time_now_dev,       // dev_clk (for ILA / debug)
+  // ---------------------------------------------------------------- KC705 front panel (pkt_clk)
+  input  wire         jesd_tx_sync,       // AD9378 deframer SYNC~ (asynchronous)
+  input  wire         jesd_orx_sync,      // FPGA ORx receiver SYNC~ (asynchronous)
+  input  wire         panel_btn,          // centre push button GPIO_SW_C (asynchronous): clears errors
+  output wire [7:0]   panel_led,          // GPIO_LED_7..0
+  output wire [6:0]   panel_lcd,          // {E, RS, RW, DB7..DB4}
+  output wire         panel_led_fw,       // PANEL.CTRL: LEDs belong to the firmware GPIO
+  output wire         panel_lcd_fw,       // PANEL.CTRL: LCD belongs to the firmware axi_gpio_lcd
   // ---------------------------------------------------------------- DDR3 (ui_clk)
   input  wire         calib_done,
   output wire [3:0]   m_axi_awid,   output wire [DDR_AW-1:0] m_axi_awaddr, output wire [7:0] m_axi_awlen,
@@ -160,6 +169,10 @@ module kc705_dp_core #(
   wire [31:0] p_orx_ovf, p_orx_level, p_orx_lost, p_c2h_level;
   wire [8:0]  p_b_status;
   wire [31:0] p_b_errors, p_b_loaded;
+  wire [1:0]  r_panel_ctrl;
+  wire        r_panel_clr;
+  wire [6:0]  p_panel_err;
+  wire [31:0] p_panel_tx_rate, p_panel_orx_rate;
 
   kc705_regs #(
     .FPGA_VERSION(FPGA_VERSION), .GIT_HASH(GIT_HASH), .BUILD_TIME(BUILD_TIME), .CAPS(CAPS),
@@ -197,7 +210,9 @@ module kc705_dp_core #(
     .tdd_ctrl(r_tdd_ctrl), .tdd_frame_len(r_tdd_frame), .tdd_tx_on(r_tdd_tx_on), .tdd_tx_off(r_tdd_tx_off),
     .tdd_orx_on(r_tdd_orx_on), .tdd_orx_off(r_tdd_orx_off), .tdd_pa_on(r_tdd_pa_on), .tdd_pa_off(r_tdd_pa_off),
     .tdd_lna_on(r_tdd_lna_on), .tdd_lna_off(r_tdd_lna_off), .tdd_gpio_out(r_tdd_gpio),
-    .tdd_gpio_pol(r_tdd_pol), .mbox_irq(mbox_irq));
+    .tdd_gpio_pol(r_tdd_pol), .mbox_irq(mbox_irq),
+    .panel_ctrl(r_panel_ctrl), .panel_err_clr(r_panel_clr), .panel_errors(p_panel_err),
+    .panel_tx_rate(p_panel_tx_rate), .panel_orx_rate(p_panel_orx_rate), .panel_leds(panel_led));
 
   // ================================================================ pkt -> dev configuration
   // Quasi-static settings cross with 2-flop synchronisers (set_false_path / max_delay in the XDC);
@@ -314,7 +329,7 @@ module kc705_dp_core #(
   wire [127:0] tx_m_tdata, tx_ld_tdata;
   wire         tx_m_tready, tx_m_tvalid, tx_ld_tvalid, tx_ld_tready, tx_ld_tlast;
   wire         tx_in_burst, tx_uf_p, tx_late_p, tx_eob_p, tx_cons_p;
-  wire         tx_seqerr_p, tx_bad_p;
+  wire         tx_seqerr_p, tx_bad_p, tx_word_p;
   tx_engine #(.FIFO_WORDS(TX_FIFO_WORDS)) u_tx (
     .pkt_clk(pkt_clk), .pkt_rst(pkt_rst),
     .s_axis_tdata(eng_q_tdata), .s_axis_tvalid(eng_q_tvalid), .s_axis_tready(eng_q_tready),
@@ -324,7 +339,7 @@ module kc705_dp_core #(
     .time_now(time_out), .m_axis_tdata(tx_m_tdata), .m_axis_tvalid(tx_m_tvalid), .m_axis_tready(tx_m_tready),
     .m_load_tdata(tx_ld_tdata), .m_load_tvalid(tx_ld_tvalid), .m_load_tready(tx_ld_tready),
     .m_load_tlast(tx_ld_tlast), .in_burst(tx_in_burst), .underflow_pulse(tx_uf_p), .late_pulse(tx_late_p),
-    .eob_pulse(tx_eob_p), .consumed_pulse(tx_cons_p));
+    .eob_pulse(tx_eob_p), .consumed_pulse(tx_cons_p), .word_taken(tx_word_p));
   assign p_tx_seqerr = tx_seqerr_p | tx_bad_p;
 
   // ================================================================ DDR3 burst engine (dev + ui)
@@ -506,6 +521,36 @@ module kc705_dp_core #(
   end
   assign p_b_status = (b_cmd_hold != 0) ? (p_b_status_raw & ~9'h004) : p_b_status_raw;
   cdc_bits #(.W(2)) u_up (.clk(pkt_clk), .d({pcie_up, sfp_up}), .q({p_pcie_up, p_sfp_up}));
+
+  // ================================================================ front panel (LEDs, LCD)
+  // JESD-side data counted in 16-byte units in the device domain: a host-rate word to the DAC is
+  // 2^INTERP JESD words; a host-rate ORx word came from 2^DECIM JESD words.
+  reg  [31:0] d_tx_units = 32'd0, d_orx_units = 32'd0;
+  reg  [27:0] d_hb = 28'd0;
+  // (the take / valid conditions are registered first: they come from the DAC handshake, a tight path)
+  reg         d_tx_take_q = 1'b0, d_orx_take_q = 1'b0;
+  reg  [3:0]  d_tx_inc = 4'd1, d_orx_inc = 4'd1;
+  always @(posedge dev_clk) begin
+    d_hb <= d_hb + 1;
+    d_tx_take_q  <= (b_play_active && up_ready) || tx_word_p;
+    d_orx_take_q <= pk_valid_r && pz_running && !rb_en;
+    d_tx_inc  <= 4'd1 << d_tx_interp;
+    d_orx_inc <= 4'd1 << d_orx_decim;
+    if (d_tx_take_q)  d_tx_units  <= d_tx_units  + d_tx_inc;
+    if (d_orx_take_q) d_orx_units <= d_orx_units + d_orx_inc;
+  end
+  wire [31:0] p_tx_units, p_orx_units;
+  cdc_snapshot #(.W(64)) u_s_units (.src_clk(dev_clk), .d({d_tx_units, d_orx_units}), .dst_clk(pkt_clk),
+                                    .q({p_tx_units, p_orx_units}));
+  status_panel #(.CLK_HZ(PANEL_CLK_HZ)) u_panel (
+    .clk(pkt_clk), .rst(pkt_rst),
+    .tx_sync_a(jesd_tx_sync), .orx_sync_a(jesd_orx_sync), .btn_clear_a(panel_btn), .dev_hb_a(d_hb[27]),
+    .pcie_up(p_pcie_up), .sfp_up(p_sfp_up), .tx_units(p_tx_units), .orx_units(p_orx_units),
+    .tx_underflows(p_tx_underflows), .tx_late(p_tx_late), .tx_seqerr(p_tx_seqerr),
+    .orx_overflows(p_orx_ovf), .err_clear(r_panel_clr),
+    .led(panel_led), .lcd(panel_lcd), .errors(p_panel_err), .tx_rate(p_panel_tx_rate), .orx_rate(p_panel_orx_rate));
+  assign panel_led_fw = r_panel_ctrl[0];
+  assign panel_lcd_fw = r_panel_ctrl[1];
 
   // ================================================================ credits + ORx/credit merge (pkt_clk)
   reg  [31:0] p_cons_seen;

@@ -11,7 +11,7 @@ module kc705_regs #(
   parameter [31:0] BUILD_TIME   = 32'h0000_0000,
   parameter [31:0] CAPS         = 32'h0000_125F,   // 1 ORx (AD9378-2: one ORx path), 2 Tx, RESAMP|TDD|SC12|DDR3|SFP|PCIE
   parameter [31:0] DDR_SIZE     = 32'h3C00_0000,   // 960 MB for Tx + ORx regions
-  parameter [31:0] TX_FIFO_BYTES = 32'd131072
+  parameter [31:0] TX_FIFO_BYTES = 32'd262144
 ) (
   input  wire        clk,
   input  wire        rst,
@@ -115,7 +115,14 @@ module kc705_regs #(
   output reg  [31:0] tdd_gpio_out,
   output reg  [31:0] tdd_gpio_pol,
   // MBOX
-  output reg         mbox_irq         // pulse on DOORBELL write
+  output reg         mbox_irq,        // pulse on DOORBELL write
+  // PANEL
+  output reg  [1:0]  panel_ctrl,      // {LCD_FW, LED_FW}
+  output reg         panel_err_clr,   // pulse on ERRORS write
+  input  wire [6:0]  panel_errors,
+  input  wire [31:0] panel_tx_rate,
+  input  wire [31:0] panel_orx_rate,
+  input  wire [7:0]  panel_leds
 );
   // ORx channel slots that exist (SYS.CAPS.NUM_ORX); the AD9378-2 streams one ORx path at a time
   localparam [1:0] ORX_MASK_VALID = (CAPS[15:12] >= 4'd2) ? 2'b11 : 2'b01;
@@ -161,6 +168,7 @@ module kc705_regs #(
     tx_flush <= 1'b0; orx_flush <= 1'b0;
     burst_arm <= 1'b0; burst_abort <= 1'b0; burst_load <= 1'b0; burst_load_done <= 1'b0; burst_readback <= 1'b0;
     mbox_irq <= 1'b0;
+    panel_err_clr <= 1'b0;
     orx_hwm_clr <= 1'b0; c2h_hwm_clr <= 1'b0;
 
     if (udp_rx_pkt) cnt_rx <= cnt_rx + 1;
@@ -187,6 +195,7 @@ module kc705_regs #(
       tdd_pa_on <= 0; tdd_pa_off <= 0; tdd_lna_on <= 0; tdd_lna_off <= 0; tdd_gpio_out <= 0; tdd_gpio_pol <= 0;
       spec_ctrl <= 0; spec_log2 <= 32'd12; spec_avg <= 32'd16; spec_window <= 0;
       mbox_doorbell <= 0; mbox_resp_status <= 0; mbox_lock <= 0;
+      panel_ctrl <= 0;
     end else if (do_write) begin
       case (blk)
         4'h0: case (off)
@@ -286,6 +295,11 @@ module kc705_regs #(
           `KC705_MBOX_DOORBELL:    begin mbox_doorbell <= w_data; mbox_irq <= 1'b1; end
           `KC705_MBOX_RESP_STATUS: mbox_resp_status <= w_data;
           `KC705_MBOX_LOCK:        mbox_lock <= w_data;
+          default: ;
+        endcase
+        4'h9: case (off)
+          `KC705_PANEL_CTRL:   panel_ctrl <= w_data[1:0];
+          `KC705_PANEL_ERRORS: panel_err_clr <= 1'b1;
           default: ;
         endcase
         default: ;
@@ -462,6 +476,15 @@ module kc705_regs #(
         `KC705_MBOX_RESP_STATUS: rd_mux = mbox_resp_status;
         `KC705_MBOX_LOCK:        rd_mux = mbox_lock;
         `KC705_MBOX_BLOCK_ID:    rd_mux = `KC705_MBOX_BLOCK_ID_RST;
+        default: ;
+      endcase
+      4'h9: case (roff)
+        `KC705_PANEL_BLOCK_ID: rd_mux = `KC705_PANEL_BLOCK_ID_RST;
+        `KC705_PANEL_CTRL:     rd_mux = {30'd0, panel_ctrl};
+        `KC705_PANEL_ERRORS:   rd_mux = {25'd0, panel_errors};
+        `KC705_PANEL_TX_RATE:  rd_mux = panel_tx_rate;
+        `KC705_PANEL_ORX_RATE: rd_mux = panel_orx_rate;
+        `KC705_PANEL_LEDS:     rd_mux = {24'd0, panel_leds};
         default: ;
       endcase
       default: ;

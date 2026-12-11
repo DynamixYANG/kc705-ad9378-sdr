@@ -61,6 +61,27 @@ create_bd_port -dir O -from 3 -to 0 tdd_pins
 ad_connect pps_ext dp_core/pps_ext
 ad_connect tdd_pins dp_core/tdd_pins
 
+# KC705 front panel (dp_core status_panel): LEDs and LCD are driven by the FPGA logic; system_top hands
+# them back to the MicroBlaze GPIOs when PANEL.CTRL says so. The LCD GPIO therefore leaves the block
+# design as separate i/o/t ports instead of the base design's tri-state interface.
+create_bd_port -dir I jesd_tx_sync
+create_bd_port -dir I jesd_orx_sync
+create_bd_port -dir I panel_btn
+create_bd_port -dir O -from 7 -to 0 panel_led
+create_bd_port -dir O -from 6 -to 0 panel_lcd
+create_bd_port -dir O panel_led_fw
+create_bd_port -dir O panel_lcd_fw
+foreach p {jesd_tx_sync jesd_orx_sync panel_btn panel_led panel_lcd panel_led_fw panel_lcd_fw} {
+  ad_connect $p dp_core/$p
+}
+delete_bd_objs [get_bd_intf_nets -of_objects [get_bd_intf_ports gpio_lcd]] [get_bd_intf_ports gpio_lcd]
+create_bd_port -dir I -from 6 -to 0 gpio_lcd_i
+create_bd_port -dir O -from 6 -to 0 gpio_lcd_o
+create_bd_port -dir O -from 6 -to 0 gpio_lcd_t
+ad_connect gpio_lcd_i axi_gpio_lcd/gpio_io_i
+ad_connect gpio_lcd_o axi_gpio_lcd/gpio_io_o
+ad_connect gpio_lcd_t axi_gpio_lcd/gpio_io_t
+
 # DDR3 burst engine: one more master on the MIG interconnect (same DDR map as the MicroBlaze,
 # 0x8000_0000; the core adds DDR_BASE = 0x8400_0000 so the first 64 MB stay with the firmware)
 ad_mem_hp0_interconnect sys_200m_clk dp_core/m_axi

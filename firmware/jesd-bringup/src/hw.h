@@ -24,6 +24,8 @@
 #define ORX_JESD_BASE    (REG_WINDOW + 0x18000u)   /* 16 KB */
 #define TX_TPL_BASE      (REG_WINDOW + 0x12000u)   /* 8 KB */
 #define ORX_TPL_BASE     (REG_WINDOW + 0x1C000u)   /* 8 KB */
+#define PANEL_BASE       (REG_WINDOW + 0x9000u)    /* regmap PANEL: LEDs / LCD driven by the FPGA */
+#define PANEL_ERRORS     0x08u                      /* write any value: clear latched errors */
 
 /* ---- axi_gpio bits (rtl system_top.v): ch2 holds gpio 63..32 */
 #define GPIO_DATA   0x00u

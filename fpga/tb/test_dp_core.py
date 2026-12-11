@@ -62,6 +62,9 @@ class TB:
             getattr(dut, f"adc_data_{k}").value = 0
         dut.dna.value = 0x1_0203_0405_0607
         dut.pps_ext.value = 0
+        dut.jesd_tx_sync.value = 1
+        dut.jesd_orx_sync.value = 1
+        dut.panel_btn.value = 0
         dut.calib_done.value = 1
         self.h2c = StreamSource(dut, dut.pcie_clk, "s_h2c")
         self.c2h = None
@@ -265,6 +268,65 @@ async def test_orx_decim_full_rate(dut):
         tb.c2h.packets.clear()
     await tb.wr("ORX.DECIM", 0)
     await tb.wr("ORX.SRC", 0)
+
+
+PANEL_HZ = 25000   # panel "second" = 25000 pkt clocks (100 us)
+
+
+async def panel_windows(dut, n):
+    """Per-"second" (tx_rate, orx_rate) of the front panel for the next n windows."""
+    out = []
+    while len(out) < n:
+        await RisingEdge(dut.pkt_clk)
+        if int(dut.u_panel.sec_tick.value):
+            await RisingEdge(dut.pkt_clk)
+            await RisingEdge(dut.pkt_clk)
+            out.append((int(dut.u_panel.tx_rate.value), int(dut.u_panel.orx_rate.value)))
+    return out
+
+
+@cocotb.test()
+async def test_front_panel(dut):
+    """PANEL: ORx rate of a full-rate 2-channel stream, Tx bytes of one burst, LEDs, error latch and clear."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    assert await tb.rd("PANEL.BLOCK_ID") == 0x504E0001
+    await tb.wr("ORX.SRC", 1)
+    await tb.wr("ORX.PKT_BYTES", 4096)
+    await tb.wr64("ORX.NUM_SAMPS", 0)
+    await tb.wr("ORX.CTRL", 1)
+    w = await panel_windows(dut, 3)
+    # 100 us of 245.76 MHz device clock, one 16-byte word per clock (2 channels, no decimation)
+    exp = round(100e-6 * 245.76e6) * 16
+    assert abs(w[-1][1] - exp) <= exp // 500, (w, exp)   # window edges follow a CDC snapshot: a few clocks of jitter
+    assert await tb.rd("PANEL.ORX_RATE") == w[-1][1]
+    leds = await tb.rd("PANEL.LEDS")
+    assert leds & 0b0001_0111 == 0b0001_0111, f"PCIe, Tx/ORx JESD, ORx data: {leds:08b}"
+    await tb.wr("ORX.CTRL", 0)
+    tb.c2h.packets.clear()
+
+    # Tx: one untimed burst of 64 words, counted at 16 bytes each (no interpolation)
+    await tb.wr("TX.CTRL", 1)
+    rng = random.Random(3)
+    tb.send_tx([rng.getrandbits(128) | 1 for _ in range(64)])
+    w = await panel_windows(dut, 3)
+    assert sum(t for t, _ in w) == 64 * 16, w
+    await tb.wr("TX.CTRL", 0)
+
+    # errors: ORx JESD loses sync -> ORJ latched, LED 2 off, LED 6 blinking; cleared by a write
+    assert await tb.rd("PANEL.ERRORS") == 0
+    dut.jesd_orx_sync.value = 0
+    for _ in range(20):
+        await RisingEdge(dut.pkt_clk)
+    assert await tb.rd("PANEL.ERRORS") == 0b10
+    assert (await tb.rd("PANEL.LEDS")) & 0b100 == 0
+    await tb.wr("PANEL.ERRORS", 0)
+    assert await tb.rd("PANEL.ERRORS") == 0
+    dut.jesd_orx_sync.value = 1
+    await tb.wr("PANEL.CTRL", 3)
+    assert dut.panel_led_fw.value == 1 and dut.panel_lcd_fw.value == 1
+    await tb.wr("PANEL.CTRL", 0)
 
 
 @cocotb.test()
@@ -478,9 +540,10 @@ def test_dp_core():
            "dp/sc12_pack.v", "dp/sc12_unpack.v", "dp/timekeeper.v", "dp/tdd_ctrl.v", "dp/credit_gen.v",
            "dp/transport_mux.v", "dp/iq_chan.v", "burst/burst_engine.v", "burst/burst_dma.v",
            "xport/udp_xport.v", "xport/udp_ctrl.v",
-           "dsp/hb_mac.v", "dsp/hb_dec.v", "dsp/hb_int.v", "dsp/orx_decim.v", "dsp/tx_interp.v"]
+           "dsp/hb_mac.v", "dsp/hb_dec.v", "dsp/hb_int.v", "dsp/orx_decim.v", "dsp/tx_interp.v",
+           "panel/status_panel.v", "panel/lcd_hd44780.v"]
     run("kc705_dp_core", [RTL / f for f in rtl] + [E / f"{n}.v" for n in eth] + [X / f"{n}.v" for n in axis],
-        "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500,
+        "test_dp_core", parameters={"DDR_AW": 20, "CREDIT_KEEPALIVE": 2500, "PANEL_CLK_HZ": PANEL_HZ,
                                     # 2 ORx slots to exercise the generic packer; the AD9378-2 image uses
                                     # the default CAPS (1 ORx stream), covered by test_kc705_regs
                                     "CAPS": 0x0000225F,

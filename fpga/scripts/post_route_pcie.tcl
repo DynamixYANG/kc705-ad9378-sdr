@@ -3,15 +3,21 @@
 ## The PCIE_2_1 site and its BRAMs are LOC'ed by the IP, so routing is the only freedom on these paths;
 ## the timing-driven router sometimes leaves one of them a few tens of ps short (-0.048 ns in round 5).
 ## Each pass unroutes the failing nets (slack < MARGIN), routes them first with -delay, then lets the
-## router finish and re-check hold. Up to 3 passes; never fails the run by itself.
+## router finish and re-check hold. Up to MAX_PASSES passes, stopping early once every userclk1 path
+## clears MARGIN; never fails the run by itself. Board build of 2829c98: 3 passes at 0.030 left -0.005 ns,
+## 0.050 with 3 more passes met timing, so these are the defaults. Override with the environment
+## variables KC705_REROUTE_MARGIN / KC705_REROUTE_PASSES.
 
-set MARGIN 0.030
+set MARGIN 0.050
+set MAX_PASSES 6
+if {[info exists ::env(KC705_REROUTE_MARGIN)]} { set MARGIN $::env(KC705_REROUTE_MARGIN) }
+if {[info exists ::env(KC705_REROUTE_PASSES)]} { set MAX_PASSES $::env(KC705_REROUTE_PASSES) }
 set clk [get_clocks -quiet userclk1]
 if {[llength $clk] == 0} {
   puts "post_route_pcie: no userclk1 clock, nothing to do"
   return
 }
-for {set pass 1} {$pass <= 3} {incr pass} {
+for {set pass 1} {$pass <= $MAX_PASSES} {incr pass} {
   set paths [get_timing_paths -quiet -setup -from $clk -to $clk -slack_lesser_than $MARGIN -max_paths 64 -nworst 1]
   if {[llength $paths] == 0} {
     puts "post_route_pcie: pass $pass: userclk1 setup slack >= $MARGIN ns"

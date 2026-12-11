@@ -342,6 +342,44 @@ blocks:
       - {name: LOCK,          offset: 0xFF8, access: rw, desc: "Advisory owner token: write own token when 0, read back to confirm, write 0 to release"}
       - {name: BLOCK_ID,      offset: 0xFFC, access: ro, reset: 0x4D420001}
 
+  - name: PANEL
+    base: 0x00009000
+    tag: "PN"
+    version: 1
+    desc: >
+      KC705 front panel, driven by the FPGA logic (rtl/panel/status_panel.v). LEDs GPIO_LED_0..7:
+      0 PCIe link up, 1 Tx JESD in sync (AD9378 SYNC~ high), 2 ORx JESD in sync (FPGA SYNC~ high),
+      3 Tx data to the DAC, 4 ORx data from the ADC (3/4 stretched to >= 50 ms), 5 SFP link up,
+      6 error latched (2 Hz blink), 7 heartbeat (JESD device clock running).
+      LCD, every second: "TX  dddd.dd MB/s" / "ORX dddd.dd MB/s" (TX_RATE / ORX_RATE); while ERRORS is
+      non-zero it alternates every second with "ERR TXJ ORJ PCIE" / "UF SEQ LATE OVF" (latched ones shown).
+      ERRORS clear on a write or on the centre push button (GPIO_SW_C).
+    regs:
+      - {name: BLOCK_ID,      offset: 0x00, access: ro, reset: 0x504E0001}
+      - name: CTRL
+        offset: 0x04
+        access: rw
+        reset: 0
+        desc: Hand the LEDs / LCD back to the MicroBlaze GPIOs (axi_gpio bits 16:9, axi_gpio_lcd)
+        fields:
+          - {name: LED_FW,  bits: "0", desc: "LEDs from the firmware GPIO"}
+          - {name: LCD_FW,  bits: "1", desc: "LCD from the firmware axi_gpio_lcd"}
+      - name: ERRORS
+        offset: 0x08
+        access: rc
+        desc: Latched errors since the last clear (write any value, or press GPIO_SW_C)
+        fields:
+          - {name: TXJ,   bits: "0", desc: "Tx JESD lost sync / resynced (SYNC~ low after being up 1 ms)"}
+          - {name: ORJ,   bits: "1", desc: "ORx JESD lost sync / resynced"}
+          - {name: PCIE,  bits: "2", desc: "PCIe link went down"}
+          - {name: UF,    bits: "3", desc: "Tx FIFO ran dry inside a burst (TX.UNDERFLOWS)"}
+          - {name: SEQ,   bits: "4", desc: "Tx sequence gap or bad packet (TX.SEQ_ERRS)"}
+          - {name: LATE,  bits: "5", desc: "Tx packet dropped as late (TX.LATE)"}
+          - {name: OVF,   bits: "6", desc: "ORx packet dropped (ORX.OVERFLOWS)"}
+      - {name: TX_RATE,       offset: 0x0C, access: ro, desc: "Tx JESD-side bytes of the enabled channels sent to the DAC in the last second (after TX.INTERP)"}
+      - {name: ORX_RATE,      offset: 0x10, access: ro, desc: "ORx JESD-side bytes of the enabled channels taken into the stream in the last second (before ORX.DECIM)"}
+      - {name: LEDS,          offset: 0x14, access: ro, desc: "Current panel LED pattern, bit n = GPIO_LED_n"}
+
   - name: ADI
     base: 0x00010000
     tag: "AD"

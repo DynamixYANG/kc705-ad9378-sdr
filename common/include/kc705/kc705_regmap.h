@@ -307,6 +307,36 @@
 #define KC705_MBOX_BLOCK_ID 0x00008FFCu
 #define KC705_MBOX_BLOCK_ID_RESET 0x4D420001u
 
+/* ---- PANEL: KC705 front panel, driven by the FPGA logic (rtl/panel/status_panel.v). LEDs GPIO_LED_0..7: 0 PCIe link up, 1 Tx JESD in sync (AD9378 SYNC~ high), 2 ORx JESD in sync (FPGA SYNC~ high), 3 Tx data to the DAC, 4 ORx data from the ADC (3/4 stretched to >= 50 ms), 5 SFP link up, 6 error latched (2 Hz blink), 7 heartbeat (JESD device clock running). LCD, every second: "TX  dddd.dd MB/s" / "ORX dddd.dd MB/s" (TX_RATE / ORX_RATE); while ERRORS is non-zero it alternates every second with "ERR TXJ ORJ PCIE" / "UF SEQ LATE OVF" (latched ones shown). ERRORS clear on a write or on the centre push button (GPIO_SW_C). */
+#define KC705_PANEL_BASE 0x00009000u
+#define KC705_PANEL_BLOCK_ID_VALUE 0x504E0001u
+#define KC705_PANEL_BLOCK_ID 0x00009000u
+#define KC705_PANEL_BLOCK_ID_RESET 0x504E0001u
+#define KC705_PANEL_CTRL 0x00009004u
+#define KC705_PANEL_CTRL_RESET 0x00000000u
+#define KC705_PANEL_CTRL_LED_FW_SHIFT 0u
+#define KC705_PANEL_CTRL_LED_FW_MASK 0x00000001u
+#define KC705_PANEL_CTRL_LCD_FW_SHIFT 1u
+#define KC705_PANEL_CTRL_LCD_FW_MASK 0x00000002u
+#define KC705_PANEL_ERRORS 0x00009008u
+#define KC705_PANEL_ERRORS_TXJ_SHIFT 0u
+#define KC705_PANEL_ERRORS_TXJ_MASK 0x00000001u
+#define KC705_PANEL_ERRORS_ORJ_SHIFT 1u
+#define KC705_PANEL_ERRORS_ORJ_MASK 0x00000002u
+#define KC705_PANEL_ERRORS_PCIE_SHIFT 2u
+#define KC705_PANEL_ERRORS_PCIE_MASK 0x00000004u
+#define KC705_PANEL_ERRORS_UF_SHIFT 3u
+#define KC705_PANEL_ERRORS_UF_MASK 0x00000008u
+#define KC705_PANEL_ERRORS_SEQ_SHIFT 4u
+#define KC705_PANEL_ERRORS_SEQ_MASK 0x00000010u
+#define KC705_PANEL_ERRORS_LATE_SHIFT 5u
+#define KC705_PANEL_ERRORS_LATE_MASK 0x00000020u
+#define KC705_PANEL_ERRORS_OVF_SHIFT 6u
+#define KC705_PANEL_ERRORS_OVF_MASK 0x00000040u
+#define KC705_PANEL_TX_RATE 0x0000900Cu
+#define KC705_PANEL_ORX_RATE 0x00009010u
+#define KC705_PANEL_LEDS 0x00009014u
+
 /* ---- ADI: ADI IP cores, mapped for read-only debug by hosts; writes belong to kc705-cfgd. Each sub-window has the ADI core's own register layout (no BLOCK_ID convention). The JESD (16 KB) and TPL (8 KB) cores decode their whole AXI address, so each window is that size and aligned to it. */
 #define KC705_ADI_BASE 0x00010000u
 #define KC705_ADI_TX_XCVR 0x00010000u
@@ -432,6 +462,12 @@ static const kc705_reg_info_t kc705_reg_table[] = {
     {"MBOX.RESP_STATUS", 0x00008FF4u, 0x00000000u, KC705_ACC_RW},
     {"MBOX.LOCK", 0x00008FF8u, 0x00000000u, KC705_ACC_RW},
     {"MBOX.BLOCK_ID", 0x00008FFCu, 0x4D420001u, KC705_ACC_RO},
+    {"PANEL.BLOCK_ID", 0x00009000u, 0x504E0001u, KC705_ACC_RO},
+    {"PANEL.CTRL", 0x00009004u, 0x00000000u, KC705_ACC_RW},
+    {"PANEL.ERRORS", 0x00009008u, 0x00000000u, KC705_ACC_RC},
+    {"PANEL.TX_RATE", 0x0000900Cu, 0x00000000u, KC705_ACC_RO},
+    {"PANEL.ORX_RATE", 0x00009010u, 0x00000000u, KC705_ACC_RO},
+    {"PANEL.LEDS", 0x00009014u, 0x00000000u, KC705_ACC_RO},
 };
 #define KC705_REG_TABLE_LEN (sizeof(kc705_reg_table) / sizeof(kc705_reg_table[0]))
 #endif /* KC705_REGMAP_TABLE */

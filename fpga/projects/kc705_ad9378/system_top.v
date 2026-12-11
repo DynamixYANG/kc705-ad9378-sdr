@@ -9,7 +9,10 @@
 //   54 orx2_enable (card net RX2_ENABLE, ball M7; OR TDD orx_en when bit 60 = 1)
 //      The AD9378-2 has one ORx path: never raise both. Talise pin mode TAL_ORX_USES_RX_PINS.
 //   53 test   52 reset_b   51 gpint (in)   50..32 AD9378 GPIO_00..18 (see i_iobuf order)
-//   16..0  KC705 switches / buttons / LEDs (ADI kc705 base)
+//   16..0  KC705 DIP switches (3..0), buttons N E S W C (8..4), LEDs 0..7 (16..9) (ADI kc705 base).
+//          The LEDs and the LCD are driven by dp_core's front panel (PANEL block) unless PANEL.CTRL
+//          hands them back to these GPIOs / axi_gpio_lcd; the centre button (bit 8) also clears
+//          the panel's latched errors.
 // SPI chip selects (axi_spi ss): 0 = AD9378, 1 = AD9528.
 `timescale 1ns/100ps
 module system_top (
@@ -148,6 +151,13 @@ module system_top (
   wire            tx_sync;
   wire            sysref;
   wire    [ 3:0]  tdd_pins;      // {lna, pa, orx_en, tx_en}
+  wire    [ 7:0]  panel_led;
+  wire    [ 6:0]  panel_lcd;
+  wire            panel_led_fw;
+  wire            panel_lcd_fw;
+  wire    [ 6:0]  gpio_lcd_i;
+  wire    [ 6:0]  gpio_lcd_o;
+  wire    [ 6:0]  gpio_lcd_t;
 
   assign ddr3_1_p = 2'b11;
   assign ddr3_1_n = 3'b000;
@@ -207,10 +217,17 @@ module system_top (
              ad9378_gpio_18}));  // 32
 
   ad_iobuf #(.DATA_WIDTH(17)) i_iobuf_bd (
-    .dio_t (gpio_t[16:0]),
-    .dio_i (gpio_o[16:0]),
+    .dio_t ({panel_led_fw ? gpio_t[16:9] : 8'h00,      gpio_t[8:0]}),
+    .dio_i ({panel_led_fw ? gpio_o[16:9] : panel_led,  gpio_o[8:0]}),
     .dio_o (gpio_i[16:0]),
     .dio_p (gpio_bd));
+
+  // LCD: {E, RS, RW, DB7..DB4}; the panel drives it unless PANEL.CTRL.LCD_FW
+  ad_iobuf #(.DATA_WIDTH(7)) i_iobuf_lcd (
+    .dio_t (panel_lcd_fw ? gpio_lcd_t : 7'h00),
+    .dio_i (panel_lcd_fw ? gpio_lcd_o : panel_lcd),
+    .dio_o (gpio_lcd_i),
+    .dio_p (gpio_lcd));
 
   assign spi_csn_ad9378 = spi_csn[0];
   assign spi_csn_ad9528   = spi_csn[1];
@@ -239,7 +256,9 @@ module system_top (
     .gpio1_i (gpio_i[63:32]),
     .gpio1_o (gpio_o[63:32]),
     .gpio1_t (gpio_t[63:32]),
-    .gpio_lcd_tri_io (gpio_lcd),
+    .gpio_lcd_i (gpio_lcd_i),
+    .gpio_lcd_o (gpio_lcd_o),
+    .gpio_lcd_t (gpio_lcd_t),
     .iic_main_scl_io (iic_scl),
     .iic_main_sda_io (iic_sda),
     .linear_flash_addr (linear_flash_addr),
@@ -310,6 +329,14 @@ module system_top (
     .sfp_tx_disable (sfp_tx_disable),
     // timing
     .pps_ext (pps_in),
-    .tdd_pins (tdd_pins));
+    .tdd_pins (tdd_pins),
+    // front panel
+    .jesd_tx_sync (tx_sync),
+    .jesd_orx_sync (rx_os_sync),
+    .panel_btn (gpio_i[8]),
+    .panel_led (panel_led),
+    .panel_lcd (panel_lcd),
+    .panel_led_fw (panel_led_fw),
+    .panel_lcd_fw (panel_lcd_fw));
 
 endmodule

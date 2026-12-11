@@ -116,7 +116,24 @@ MicroBlaze 地址：窗口 0x7C000000；`axi_clkgen`（器件时钟）0x43C00000
 | GPIO 55 / 54 | 卡上网名 RX1 / RX2_ENABLE = AD9378-2 的 ORX1 / ORX2_ENABLE（M5 / M7，Talise 用 `TAL_ORX_USES_RX_PINS`）；不要同时拉高 |
 | GPIO 53 / 52 / 51 | TEST / RESET_B / GPINT |
 | GPIO 50…32 | AD9378 GPIO_00…18（顺序同 ADI adrv9009 工程） |
-| GPIO 16…0 | KC705 板上按键 / LED / 拨码 |
+| GPIO 16…0 | KC705 拨码 SW 3…0、按键 N/E/S/W/C 8…4、LED 0…7 是 16…9。LED 和 LCD 默认由 FPGA 前面板逻辑驱动，`PANEL.CTRL` 置位才交还给这里和 axi_gpio_lcd |
+
+### 前面板（LED / LCD1602，`rtl/panel/`，寄存器块 PANEL 0x9000）
+
+| LED | 含义 |
+|---|---|
+| 0 | PCIe 链路 up |
+| 1 | Tx JESD 同步（AD9378 SYNC~ 为高） |
+| 2 | ORx JESD 同步（FPGA SYNC~ 为高） |
+| 3 | Tx 有数据送进 DAC（至少亮 50 ms） |
+| 4 | ORx 有数据送往主机（至少亮 50 ms） |
+| 5 | SFP 链路 up |
+| 6 | 有锁存的错误，2 Hz 闪 |
+| 7 | 心跳，JESD 器件时钟在跑 |
+
+LCD 每秒刷新：`TX  dddd.dd MB/s` / `ORX dddd.dd MB/s`。这是 JESD 口上已使能通道的有效数据率：Tx 是插值之后、ORx 是抽取之前，断流的时钟不计。
+有锁存错误时，LCD 每秒在速率页和错误页 `ERR TXJ ORJ PCIE` / `UF SEQ LATE OVF` 之间切换，错误页只显示发生过的项。
+错误一直锁存，写 `PANEL.ERRORS` 或按中间键 SW_C 清除；jesd-bringup 建链或重建链后会自动清一次。
 
 ### 其他板级
 

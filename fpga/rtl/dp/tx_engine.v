@@ -16,8 +16,8 @@
 `timescale 1ns/1ps
 `default_nettype none
 module tx_engine #(
-  parameter FIFO_WORDS  = 8192,      // 128 KB payload FIFO (credit window for UDP)
-  parameter HDR_DEPTH   = 64,
+  parameter FIFO_WORDS  = 8192,      // payload FIFO, 128-bit words (dp_core: 16384 = 256 KB; credit window for UDP)
+  parameter HDR_DEPTH   = 256,      // packet headers in flight (256 KB of 1 KB packets)
   parameter LATE_MARGIN = 64         // samples
 ) (
   // packet side
@@ -50,7 +50,8 @@ module tx_engine #(
   output reg          underflow_pulse,
   output reg          late_pulse,
   output reg          eob_pulse,
-  output reg          consumed_pulse     // one packet header consumed (credit interval)
+  output reg          consumed_pulse,    // one packet header consumed (credit interval)
+  output wire         word_taken         // a payload word went to the DAC this clock (front-panel rate)
 );
   localparam LW = $clog2(FIFO_WORDS);
   assign fifo_size_bytes = FIFO_WORDS * 16;
@@ -333,6 +334,7 @@ module tx_engine #(
   always @(posedge clk) gate_lt <= t_next < gate_ts_o;
   wire gated = o_tvalid && o_tag[0] && (gate_armed ? gate_lt : gate_pending);
   wire take  = m_axis_tready && o_tvalid && !gated;
+  assign word_taken = take;
   wire gate_taken = take && o_tag[0] && gate_armed;
   assign o_tready      = take;
   assign m_axis_tvalid = 1'b1;

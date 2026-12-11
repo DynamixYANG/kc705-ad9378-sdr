@@ -128,6 +128,12 @@ REGS = {
     'MBOX.RESP_STATUS': (0x00008FF4, 'rw', 0x00000000, {'SEQ': (0, 16), 'DONE': (31, 1)}),
     'MBOX.LOCK': (0x00008FF8, 'rw', 0x00000000, {}),
     'MBOX.BLOCK_ID': (0x00008FFC, 'ro', 0x4D420001, {}),
+    'PANEL.BLOCK_ID': (0x00009000, 'ro', 0x504E0001, {}),
+    'PANEL.CTRL': (0x00009004, 'rw', 0x00000000, {'LED_FW': (0, 1), 'LCD_FW': (1, 1)}),
+    'PANEL.ERRORS': (0x00009008, 'rc', 0x00000000, {'TXJ': (0, 1), 'ORJ': (1, 1), 'PCIE': (2, 1), 'UF': (3, 1), 'SEQ': (4, 1), 'LATE': (5, 1), 'OVF': (6, 1)}),
+    'PANEL.TX_RATE': (0x0000900C, 'ro', 0x00000000, {}),
+    'PANEL.ORX_RATE': (0x00009010, 'ro', 0x00000000, {}),
+    'PANEL.LEDS': (0x00009014, 'ro', 0x00000000, {}),
 }
 
 BLOCKS = {
@@ -140,6 +146,7 @@ BLOCKS = {
     'TDD': 0x00006000,
     'SPEC': 0x00007000,
     'MBOX': 0x00008000,
+    'PANEL': 0x00009000,
     'ADI': 0x00010000,
 }
 

@@ -107,6 +107,14 @@ module kc705_dp_bd #(
 
   input  wire         pps_ext,
   output wire [3:0]   tdd_pins,
+  // KC705 front panel (see rtl/panel/status_panel.v)
+  input  wire         jesd_tx_sync,
+  input  wire         jesd_orx_sync,
+  input  wire         panel_btn,
+  output wire [7:0]   panel_led,
+  output wire [6:0]   panel_lcd,
+  output wire         panel_led_fw,
+  output wire         panel_lcd_fw,
 
   input  wire         calib_done,
   output wire [3:0]   m_axi_awid,   output wire [31:0] m_axi_awaddr, output wire [7:0] m_axi_awlen,
@@ -181,6 +189,8 @@ module kc705_dp_bd #(
     .adc_data_0(adc_data_0), .adc_data_1(adc_data_1), .adc_data_2(adc_data_2), .adc_data_3(adc_data_3),
     .dac_data_0(dac_data_0), .dac_data_1(dac_data_1), .dac_data_2(dac_data_2), .dac_data_3(dac_data_3),
     .dna(dna), .pps_ext(pps_ext), .tdd_pins(tdd_pins), .time_now_dev(),
+    .jesd_tx_sync(jesd_tx_sync), .jesd_orx_sync(jesd_orx_sync), .panel_btn(panel_btn),
+    .panel_led(panel_led), .panel_lcd(panel_lcd), .panel_led_fw(panel_led_fw), .panel_lcd_fw(panel_lcd_fw),
     .calib_done(calib_done),
     .m_axi_awid(m_axi_awid), .m_axi_awaddr(m_axi_awaddr), .m_axi_awlen(m_axi_awlen), .m_axi_awsize(m_axi_awsize),
     .m_axi_awburst(m_axi_awburst), .m_axi_awlock(m_axi_awlock), .m_axi_awcache(m_axi_awcache),

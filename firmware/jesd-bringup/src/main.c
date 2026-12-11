@@ -241,6 +241,7 @@ static int talise_bringup(void)
 	delay_ms(10);
 	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_OFF);
 	delay_ms(100);
+	reg_wr(PANEL_BASE + PANEL_ERRORS, 0);   /* the (re)link itself latched TXJ/ORJ on the front panel */
 
 	TALISE_readDeframerStatus(&talDevice, TAL_DEFRAMER_A, &deframer);
 	TALISE_readFramerStatus(&talDevice, TAL_FRAMER_B, &framer);
@@ -482,6 +483,7 @@ static void capture(uint32_t bytes, uint32_t src)
 		(unsigned)reg_rd(DP_BURST_BASE + 0x2C), (unsigned)t);
 }
 
+/* The FPGA front panel owns the LCD (regmap PANEL); this text shows only with PANEL.CTRL.LCD_FW = 1. */
 static void lcd_status(void)
 {
 	char l1[17], l2[17];
@@ -570,6 +572,7 @@ static void relink(void)
 	delay_ms(10);
 	ADIHAL_sysrefReq(talDevice.devHalInfo, SYSREF_CONT_OFF);
 	delay_ms(100);
+	reg_wr(PANEL_BASE + PANEL_ERRORS, 0);   /* the (re)link itself latched TXJ/ORJ on the front panel */
 	status(1);
 	verdict();
 }
