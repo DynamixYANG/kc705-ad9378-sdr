@@ -12,12 +12,14 @@ KC705 (XC7K325T) + AD9378-2 宽带发射/观测接收 SDR：FPGA 镜像、MicroB
 
 ### 0.1 代码在哪个分支
 
-| 分支 / PR | 内容 | 状态 |
+所有代码都在 `main`（默认分支），没有开着的 PR。2026-12-11 合并了 PR 2（AD9378-2 适配、use case、链路限速与 FPGA 半带变速、JESD 建链固件、时序收敛、ORx 512 KB FIFO、PCIe 收发线程、前面板 LED/LCD、Tx 256 KB FIFO、Tx 建链重试）和 PR 4（本 README 与 `docs/handover/`）。
+
+已关闭、分支保留作参考：
+
+| PR | 分支 | 说明 |
 |---|---|---|
-| `main`（默认分支） | **当前主线**：2026-12-11 已合并 PR 2（AD9378-2 适配、use case、链路限速与 FPGA 半带变速、JESD 建链固件、时序收敛、ORx 512 KB FIFO、PCIe 收发线程、前面板 LED/LCD、Tx 256 KB FIFO、Tx 建链重试），头 `1561e5c` | 最新 |
-| [PR 1](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/1) `claude/project-thread-y100tg` | 独立的上板检测工程 `fpga/bringup/`（Si5324、SPI、LCD 等板级自检） | 基于旧 main，与 main 可无冲突合并，但会和本 README 改动冲突（它在旧 README 目录表加了一行） |
-| [PR 3](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/3)（草稿）`claude/project-thread-uduh7v` | BIST / 调试功能设计文档 `docs/bist_debug_design.md` | 已改为以 main 为目标，可无冲突合并；内容与 `docs/handover/bist-debug-plan.md` 相同，合并时二选一 |
-| [PR 4](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/4) `claude/project-thread-v98056` | 本 README + `docs/handover/` | 以 main 为目标 |
+| [PR 1](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/1) | `claude/project-thread-y100tg` | 旧的独立上板检测工程 `fpga/bringup/`，被主设计取代 |
+| [PR 3](https://github.com/DynamixYANG/kc705-ad9378-sdr/pull/3) | `claude/project-thread-uduh7v` | BIST 设计文档，内容已在 `docs/handover/bist-debug-plan.md` |
 
 ### 0.2 已实现并在硬件上验证
 
