@@ -294,10 +294,15 @@ static void radio_resume(int was)
 		radio_on();
 }
 
+static int32_t aux_off_khz;            /* ORx AUX LO offset from the RF LO (orxlo aux) */
+static int orx_on_aux;
+static void orx_lo(int aux, int32_t off_khz);
+
 static void cal_once(uint32_t mask)
 {
 	int was;
 	if (!talise_up) { cprintf("run init first\r\n"); return; }
+	if (orx_on_aux) orx_lo(0, 0);
 	was = radio_pause();
 	run_init_cals(mask);
 	radio_resume(was);
@@ -315,6 +320,72 @@ static void track_set(uint32_t mask)
 	TALISE_getEnabledTrackingCals(&talDevice, &en);
 	cprintf("tracking cals requested 0x%03x, enabled 0x%03x%s\r\n", (unsigned)mask, (unsigned)en,
 		r ? " (API ERROR)" : "");
+}
+
+/*
+ * ORx on the AUX LO for measurement (talise_radioctrl.h, TALISE_setOrxLoCfg / TALISE_setOrxLoSource):
+ * with the ORx LO offset from the Tx LO, the Tx image, the ORx image and the Tx LO leakage land on
+ * separate ORx bins (and Tx LOL no longer sits on the ORx DC). Tracking cals need the AUX PLL, so
+ * switch back to the RF LO before running or tracking calibrations. Radio off only; applies on the
+ * next ORx enable rising edge, which radio_resume() provides.
+ */
+static void orx_lo(int aux, int32_t off_khz)
+{
+	taliseOrxLoCfg_t c;
+	uint32_t r = 0;
+	uint8_t pll = 0;
+	int was;
+	if (!talise_up) { cprintf("run init first\r\n"); return; }
+	was = radio_pause();
+	memset(&c, 0, sizeof c);
+	c.gpioSelect = TAL_GPIO_INVALID;
+	c.disableAuxPllRelocking = aux ? 1 : 0;
+	r |= TALISE_setOrxLoCfg(&talDevice, &c);
+	if (aux) {
+		aux_off_khz = off_khz;
+		r |= TALISE_setRfPllFrequency(&talDevice, TAL_AUX_PLL, (uint64_t)((int64_t)rf_lo_hz + (int64_t)off_khz * 1000));
+		delay_ms(50);
+	}
+	r |= TALISE_setOrxLoSource(&talDevice, aux ? TAL_OBSLO_AUX_PLL : TAL_OBSLO_RF_PLL);
+	orx_on_aux = aux;
+	TALISE_getPllsLockStatus(&talDevice, &pll);
+	radio_resume(was);
+	if (aux)
+		cprintf("ORx1 LO = AUX PLL, RF LO %+d kHz, PLL lock 0x%x%s\r\n", (int)off_khz, pll, r ? " (API ERROR)" : "");
+	else
+		cprintf("ORx1 LO = RF PLL, PLL lock 0x%x%s\r\n", pll, r ? " (API ERROR)" : "");
+}
+
+/*
+ * Converge Tx QEC / Tx LOL tracking: alternate ORx1 off (the ARM may use the ORx) and on, like a
+ * TDD frame, for secs seconds. Prints the Tx QEC / LOL counters once a second. Ends with ORx1 on.
+ */
+static void track_run(uint32_t secs, uint32_t off_ms, uint32_t on_ms)
+{
+	taliseTxQecStatus_t q;
+	taliseTxLolStatus_t l;
+	uint32_t t, next = 0, pend = 0;
+	if (!radio_is_on) { cprintf("radio is off\r\n"); return; }
+	if (orx_on_aux) cprintf("note: ORx on AUX LO, Tx tracking cals may not run (orxlo rf first)\r\n");
+	if (!off_ms) off_ms = 200;
+	for (t = 0; t < secs * 1000u; t += off_ms + on_ms) {
+		TALISE_setRxTxEnable(&talDevice, TAL_RXOFF_EN, TAL_TX1);
+		delay_ms(off_ms);
+		TALISE_setRxTxEnable(&talDevice, TAL_ORX1_EN, TAL_TX1);
+		if (on_ms) delay_ms(on_ms);
+		if (t >= next) {
+			next += 1000;
+			memset(&q, 0, sizeof q); memset(&l, 0, sizeof l);
+			TALISE_getTxQecStatus(&talDevice, TAL_TX1, &q);
+			TALISE_getTxLolStatus(&talDevice, TAL_TX1, &l);
+			TALISE_getPendingTrackingCals(&talDevice, &pend);
+			cprintf("  %3us QEC err %u iter %u upd %u metric %u | LOL err %u iter %u upd %u var %u | pending 0x%03x\r\n",
+				(unsigned)(t / 1000), (unsigned)q.errorCode, (unsigned)q.iterCount, (unsigned)q.updateCount,
+				(unsigned)q.correctionMetric, (unsigned)l.errorCode, (unsigned)l.iterCount,
+				(unsigned)l.updateCount, (unsigned)l.varianceMetric, (unsigned)pend);
+		}
+	}
+	cprintf("trackrun done, ORx1 on\r\n");
 }
 
 /* ORx enable low for ms: Tx QEC / LOL tracking only run while the ORx is not in use (UG p.113) */
@@ -547,6 +618,8 @@ static void help(void)
 		"  calstat       init cal result, tracking state and Tx/ORx QEC/LOL status\r\n"
 		"  dcoff <hex>   ORx digital DC offset enable (ORx1 = 4)\r\n"
 		"  orxoff <ms>   release ORx1 so Tx tracking cals can run\r\n"
+		"  trackrun <s> [off_ms] [on_ms]  ORx1 off/on cycles so Tx QEC/LOL tracking converge\r\n"
+		"  orxlo rf | aux <kHz>  ORx1 LO source (AUX = RF LO + offset, for measurement only)\r\n"
 		"  cw <kHz> <scale hex>  Tx1 DDS tone\r\n"
 		"  cap <bytes> [src]     ORx capture to DDR3 0x84000000 (src 0 JESD, 2 Tx loopback)\r\n",
 		(unsigned)(rf_lo_hz / 1000000u), tx_att_mdb, orx_gain);
@@ -657,6 +730,14 @@ int main(void)
 					TALISE_setDigDcOffsetEn(&talDevice, dc_offset_mask) ? "API ERROR" : "ok");
 		} else if (!strncmp(line, "orxoff ", 7)) {
 			orx_window(strtoul(line + 7, NULL, 10));
+		} else if (!strncmp(line, "trackrun ", 9)) {
+			char *e, *e2;
+			unsigned long secs = strtoul(line + 9, &e, 10), off = strtoul(e, &e2, 10);
+			track_run(secs, off, strtoul(e2, NULL, 10));
+		} else if (!strcmp(line, "orxlo rf")) {
+			orx_lo(0, 0);
+		} else if (!strncmp(line, "orxlo aux ", 10)) {
+			orx_lo(1, strtol(line + 10, NULL, 10));
 		} else if (!strcmp(line, "txpwr")) {
 			tx_power();
 		} else if (!strcmp(line, "radio")) {
