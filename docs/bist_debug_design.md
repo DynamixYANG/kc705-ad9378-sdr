@@ -123,7 +123,7 @@ kc705ctl fft cap.npy --fft 16384 --window bh --png out.png     # 离线分析已
 | 量 | API | 备注 |
 |---|---|---|
 | 芯片温度 | `TALISE_getTemperature` | °C，ARM 内部温度传感器 |
-| AuxADC 0–3 | `TALISE_startAuxAdc` / `TALISE_readAuxAdc`（非 pin 模式） | 12 bit。用于"模拟检波功率"：如果板上或外接检波器（如 PA 输出耦合的检波器）接到 AuxADC，固件按标定表换算成 mdBm。AD9378-2CE01B 上 AuxADC 引脚接到哪里需要对照原理图确认 |
+| AuxADC 0–3 | `TALISE_startAuxAdc` / `TALISE_readAuxAdc`（非 pin 模式） | 12 bit 通用电压测量；AD9378-2CE01B 上的连接对照原理图确认 |
 | Tx 衰减（DSA 状态） | `TALISE_getTxAttenuation` | Tx1/Tx2，mdB |
 | ORx 增益 | `TALISE_getObsRxGain` | 增益索引（如有表则换算成 mdB） |
 | PLL 锁定 | `TALISE_getPllsLockStatus` | CLK / RF / AUX |
@@ -132,6 +132,24 @@ kc705ctl fft cap.npy --fft 16384 --window bh --png out.png     # 离线分析已
 | 射频状态、跟踪校准 | `getRadioState`, `getEnabledTrackingCals`, `getPendingTrackingCals` | 已在 `calstat` 中 |
 | JESD | `readFramerStatus`, `readDeframerStatus` | 已在 `status` 中 |
 | AD9528 | SPI 读 PLL1/PLL2 锁定 | 固件已有 SPI |
+
+ORx 内部模拟检波见 §4.2.1。
+
+#### 4.2.1 ORx 内部模拟检波（Yang 2026-12-11 确认：指 AD9378 内部 ORx 通道的模拟检波功率）
+
+查 Talise API 源码（no-OS 2602aeab，`drivers/rf-transceiver/talise/api`）的结论：
+
+* **公开 API 没有任何 ORx 检波 / 功率读回函数。** 模拟峰值检波（APD，TIA 之后）、HB2 数字过载检波以及 `TALISE_getRxDecPower` 都属于 Rx 通道的 AGC（`taliseAgcPeak_t` / `taliseAgcPower_t`，`getAgcPeakRegisters` 只读 `AGC_UNDERRANGE*_0/1`，`getRxDecPower` 只接受 `TAL_RX1/TAL_RX2`）。AD9378-2 没有 Rx 链路，ORx 没有 AGC，这些都用不上。`talise_reg_addr_macros.h` 里与 ORx 相关的寄存器也只有增益索引、DC offset 和配置寄存器，没有检波寄存器。
+* **唯一的 API 级出口是 GPIO monitor**（`TALISE_setGpioMonitorOut(monitorIndex, mask)` + `setGpioSourceCtrl` 设为 monitor + `setGpioOe`）。每个 monitor index 把 8 个内部状态信号输出到 GPIO[7:0]（同时复制到 [15:8]，[18:16] 为 out[6:4]）。如果 ORx 的 ADC 过载 / 模拟峰值检波标志在 monitor 表里（UG-1295 的 GPIO monitor 表，本仓库里没有这份文档），就能实时引到 FPGA。19 个 AD9378 GPIO 已经全部接到 FPGA（`fmc_constr.xdc`，`ad9378_gpio_00..18`），硬件上不用改。
+* **其次是 SPI 直接读寄存器**：如果 Talise 寄存器表（NDA 文档）里有 ORx 过载 / 峰值检波的状态或粘滞位，固件可以用已有的 `spi_reg_read` 轮询并清除。缺点是只能看到轮询时刻的状态，时间分辨率差。
+
+据此设计三层，从可靠到依赖文档：
+
+1. **数字域（一定可用）**：§4.1 的 `ORX_JESD` 功率计（平均功率、峰值、削波计数）加上 ORx 增益索引，固件按"增益索引 → dB"表把 dBFS 换算成 ORx 输入端的 dBm 估计（`MON.ORX_IN_MDBM`，单点标定：已知功率的信号源接 ORx1/ORx2）。削波计数可以充当 ADC 过载检波。
+2. **GPIO monitor 检波计数（FPGA，第 2 阶段，很小）**：`DBG` 新增 8 路 monitor 输入（AD9378 GPIO[7:0] 经两级同步进入 dev_clk）。每路在功率计同一窗口内统计上升沿次数和高电平时间（`GPMON_EDGES[i]`、`GPMON_HIGH[i]`），另有一个粘滞位寄存器（`GPMON_STICKY`，写 1 清）。代价约 8 × 2 个 32 位计数器，约 300 LUT / 600 FF。前提是这些 GPIO 没有被其他功能占用（AuxADC pin 模式、FHM 触发、ARM GPIO 等），固件在配置 monitor 时检查。
+3. **寄存器轮询（固件）**：查到寄存器之后，在 `MON` 刷新时读取，结果放进 `MON.ORX_DET`。
+
+确定 monitor index 的办法：先查 UG-1295 的表；如果查不到或者描述不清楚，用新的控制台命令 `gpmon <index> <mask>` 逐个 index 扫描。ORx 接信号源，从低功率扫到过载，看哪个 bit 跟着变（FPGA 计数器直接显示），把结果记进文档和固件表。
 
 注意：Talise SPI 和 ARM 邮箱不能被并发访问。遥测轮询只在没有 RPC job（初始化、校准、重配 LO）运行时做，job 运行时 `MON.VALID` 清零。
 
@@ -225,6 +243,11 @@ LO 扫频 BIST（kc705ctl 侧脚本）：在 LO 列表上逐点 `LO_RETUNE` → 
       - {name: PM_DC_I,   offset: 0x110, stride: 0x20, count: 5, access: ro, desc: "mean I (signed)"}
       - {name: PM_DC_Q,   offset: 0x114, stride: 0x20, count: 5, access: ro}
       - {name: PM_SEQ,    offset: 0x118, stride: 0x20, count: 5, access: ro, desc: "Window counter"}
+      # AD9378 GPIO monitor inputs (ORx detector flags), same window as the power meters
+      - {name: GPMON_EDGES,  offset: 0x200, count: 8, access: ro, desc: "Rising edges of AD9378 GPIO[i] in the last window"}
+      - {name: GPMON_HIGH,   offset: 0x220, count: 8, access: ro, desc: "dev clocks GPIO[i] was high in the last window"}
+      - {name: GPMON_STICKY, offset: 0x240, access: rc, desc: "bit i: GPIO[i] was high since last clear"}
+      - {name: GPMON_LEVEL,  offset: 0x244, access: ro, desc: "Current synchronised GPIO[7:0]"}
 
   - name: MON
     base: 0x0000A000
@@ -245,7 +268,8 @@ LO 扫频 BIST（kc705ctl 侧脚本）：在 LO 列表上逐点 `LO_RETUNE` → 
       - {name: XADC_VAUX_MV,    offset: 0x28, access: rw, owner: fw, count: 2, desc: "VAUX0, VAUX8 (KC705 XADC header)"}
       - {name: AD_TEMP_MC,      offset: 0x40, access: rw, owner: fw}
       - {name: AD_AUXADC,       offset: 0x44, access: rw, owner: fw, count: 4, desc: "[15:0] mV, [31:16] raw code"}
-      - {name: AD_DET_MDBM,     offset: 0x54, access: rw, owner: fw, count: 2, desc: "AuxADC detector channels after calibration table, signed mdBm"}
+      - {name: ORX_IN_MDBM,     offset: 0x54, access: rw, owner: fw, desc: "ORx input power estimate: ORX_JESD meter dBFS + gain table + calibration, signed mdBm"}
+      - {name: ORX_DET,         offset: 0x58, access: rw, owner: fw, desc: "ORx analog detector flags from SPI polling (layout set once the registers are known)"}
       - {name: TX_ATTEN_MDB,    offset: 0x60, access: rw, owner: fw, count: 2}
       - {name: ORX_GAIN,        offset: 0x68, access: rw, owner: fw, desc: "[7:0] index [8] input (0 ORx1, 1 ORx2) [31:16] gain mdB"}
       - {name: PLL_LOCK,        offset: 0x6C, access: rw, owner: fw, desc: "bit0 CLK 1 RF 2 AUX 4 AD9528 PLL1 5 AD9528 PLL2"}
@@ -271,7 +295,8 @@ LO 扫频 BIST（kc705ctl 侧脚本）：在 LO 列表上逐点 `LO_RETUNE` → 
   - {name: TELEMETRY,       code: 0x0080, desc: "Refresh MON now and return its words", reply: [seq, valid, "words:u32[38]"]}
   - {name: MON_CFG,         code: 0x0081, args: [period_ms, group_mask]}
   - {name: AUXADC_READ,     code: 0x0082, args: [channel, samples], reply: [code, mv]}
-  - {name: DET_CAL_SET,     code: 0x0083, args: [det, n, "points:u32[2n]"], desc: "Detector table: (mV, mdBm) pairs"}
+  - {name: ORX_DET_CFG,     code: 0x0083, args: [monitor_index, monitor_mask, gpio_base], desc: "Route Talise GPIO monitor signals (ORx detector flags) to GPIO[7:0] for DBG.GPMON; 0xFF = off. Refused if those GPIOs are in use"}
+  - {name: ORX_PWR_CAL,     code: 0x0089, args: [input, gain_index, ref_mdbm], desc: "One-point calibration of MON.ORX_IN_MDBM with a known input power"}
   - {name: TX_SAMPLE_POWER, code: 0x0084, args: [chan, avg_duration], reply: [raw, mdbfs]}
   - {name: TX_NCO,          code: 0x0085, args: [enable, tx1_khz, tx2_khz], desc: "TALISE_enableTxNco test tone (bypasses JESD)"}
   - {name: FRAMER_TEST,     code: 0x0086, args: [pattern, enable], desc: "TALISE_enableFramerTestData on the ORx framer"}
@@ -292,9 +317,10 @@ LO 扫频 BIST（kc705ctl 侧脚本）：在 LO 列表上逐点 `LO_RETUNE` → 
 | 环回源选择、增益（4 个 25×18 乘法）、LB_DELAY SRL | ~500 | ~400 | 4 | 0 | dev |
 | 接口环回（ORX.SRC=4） | ~150 | ~130 | 0 | 0 | dev |
 | 功率计 × 5（平方累加、峰值、削波、DC） | ~800 | ~1500 | 16–20 | 0 | dev |
+| GPIO monitor 计数 × 8（ORx 检波标志） | ~300 | ~600 | 0 | 0 | dev |
 | DBG / MON 寄存器、CDC | ~1000 | ~1000 | 0 | 0 | pkt |
 | XADC Wizard（AXI） | ~400 | ~400 | 0 | 0 | sys_cpu |
-| **合计** | **~3.8k（+1.9%）** | **~4.6k（+1.1%）** | **~24（+2.9%）** | **0** | |
+| **合计** | **~4.1k（+2.0%）** | **~5.2k（+1.3%）** | **~24（+2.9%）** | **0** | |
 | 可选快照缓冲 8192 × 128 bit | ~300 | ~400 | 0 | 16 | dev |
 
 时序（dev_clk 245.76 MHz，现在余量很小）的规则：
@@ -312,7 +338,8 @@ LO 扫频 BIST（kc705ctl 侧脚本）：在 LO 列表上逐点 `LO_RETUNE` → 
 |---|---|---|
 | 遥测 | `mon` 命令：一次打印全部量；`mon <ms>` 周期刷新 `MON` 块 | `telemetry()` + 主循环里的周期刷新（和 FW_HEARTBEAT 同一处） |
 | XADC | 驱动 XADC Wizard 寄存器（无需 BSP 驱动，直接读 0x200+ 状态寄存器） | 同左 |
-| AuxADC / 检波 | `auxadc <ch>`、`det` | `AUXADC_READ`、`DET_CAL_SET` |
+| AuxADC | `auxadc <ch>` | `AUXADC_READ` |
+| ORx 模拟检波 | `gpmon <index> <mask>`（配置 monitor 并打印 FPGA 计数）、`orxpwr`（dBFS + 增益 → dBm） | `ORX_DET_CFG`、`ORX_PWR_CAL`，结果进 `MON` |
 | LO 在线重配 | 把现有 `lo <MHz>`（只对下次 init 生效）改成射频开着时直接走 §5 流程；`lo <MHz> recal` | `LO_RETUNE` job |
 | Tx NCO / framer 测试 | `nco <kHz>`、`ftest <pattern>` | `TX_NCO`、`FRAMER_TEST` |
 | 采集与环回 | `cap` 增加 tap 参数；`lb <mode> <gain>` | `LOOPBACK_ARM/STOP`；采集由主机直接写寄存器 |
@@ -322,9 +349,9 @@ LO 扫频 BIST（kc705ctl 侧脚本）：在 LO 列表上逐点 `LO_RETUNE` → 
 
 | 阶段 | 内容 | 是否需要重编 | 可以在哪次 debug 测 |
 |---|---|---|---|
-| **P0** | kc705ctl `cap`/`fft`/`mon`（用现有 ORX.SRC + DECIM + burst）；固件 `mon`（AD9378 温度、衰减、增益、PLL、Tx 功率、AuxADC）、`lo` 在线重配、`nco`、`ftest`；kc705-sim 模型 | 只编固件 | 下一次上板 |
+| **P0** | kc705ctl `cap`/`fft`/`mon`（用现有 ORX.SRC + DECIM + burst）；用 `r` 命令和 GPIO monitor 摸清 ORx 检波信号（FPGA 现有 axi_gpio 就能读 GPIO 电平）；固件 `mon`（AD9378 温度、衰减、增益、PLL、Tx 功率、AuxADC）、`lo` 在线重配、`nco`、`ftest`；kc705-sim 模型 | 只编固件 | 下一次上板 |
 | **P1** | FPGA `DBG`：采集点、双点采集、环回模式 A/B/C、`LB_GAIN` 安全机制；`MON` 寄存器块；`CAPS.DBG`；cocotb 测试；regmap/rpc 生成文件 | FPGA + 固件 | P0 之后 |
-| **P2** | 功率计 × 5；XADC Wizard；`TELEMETRY`/`MON_CFG` RPC 和 kc705-cfgd 实现；`kc705ctl bist` | FPGA + 固件 | P1 之后 |
+| **P2** | 功率计 × 5；GPIO monitor 计数（ORx 检波）；XADC Wizard；`TELEMETRY`/`MON_CFG` RPC 和 kc705-cfgd 实现；`kc705ctl bist` | FPGA + 固件 | P1 之后 |
 | **P3（可选）** | 片上快照缓冲 + 电平触发；LO 扫频 BIST；FHM 跳频研究；DDR3 SODIMM 温度 | 视情况 | 按需 |
 
 每个阶段都是一个独立的 PR，带仿真测试；上板结果写进 `docs/` 并更新本文。
@@ -349,13 +376,14 @@ LO 扫频 BIST（kc705ctl 侧脚本）：在 LO 列表上逐点 `LO_RETUNE` → 
 | H6 | ORx→Tx 环回（模式 A） | 信号源 → ORx1，Tx1 → 频谱仪（无 Tx→ORx 连接） | 输出 = 输入 × 增益；`LB_LAT` 用脉冲测量一致；`LB_GAIN=0` 时输出静音；看门狗到时静音 |
 | H7 | 降采样后环回（模式 B） | 同 H6，`DECIM=INTERP=1/2/3` | 通带内平坦，镜像符合 H4 |
 | H8 | 功率计 | 与 H2/H5 采集数据离线计算对比 | 差异 < 0.05 dB；削波计数在满幅时正确 |
+| H8b | ORx 模拟检波 | 信号源 → ORx1/ORx2，从 −40 dBFS 扫到过载；`gpmon` 扫 monitor index | 找到过载 / 峰值检波标志所在的 index 和 bit；`GPMON_EDGES` 在过载点附近开始计数；`ORX_IN_MDBM` 与信号源误差 < 1 dB（单点标定后，同一增益索引） |
 | H9 | 遥测 | `kc705ctl mon --watch 1 --log`，跑 30 min 推流 | VCCINT 1.00 V ±3%、VCCAUX 1.80 V ±3%、VCCBRAM 1.00 V ±3%；FPGA 与 AD9378 温度合理且平滑上升；`SEQ` 持续递增；推流无丢包 |
 | H10 | LO 在线重配 | 2.40 → 2.45 → 3.50 GHz，单音 + ORx 采集 | PLL 锁定，`LO_RETUNE` 耗时记录（目标 < 10 ms 不含校准）；`AUTO_RECAL` 后 LOL / 镜像回到初次校准水平；`LO_SETTLED_TS` 之后数据有效 |
 | H11 | 回归 | 完整比特流时序 | 所有时钟 WNS ≥ 0；利用率增量与 §7 估计相差 < 30% |
 
 ## 11. 待确认
 
-1. AD9378-2CE01B 上 AuxADC 0–3 接到了哪里，以及"模拟检波功率"指的是板上的检波器还是外接的（决定 `AD_DET_MDBM` 的标定方式）。
+1. ORx 模拟检波：UG-1295 GPIO monitor 表里哪个 index 带 ORx 过载 / 峰值检波标志；Talise 寄存器表里是否有可读的 ORx 检波状态寄存器（两者都要查 NDA 文档或上板扫描，§4.2.1）。AuxADC 0–3 在 AD9378-2CE01B 上的连接。
 2. AD9378-2 是否支持 FHM 跳频模式（UG）。
 3. `LO_RETUNE` 的重新校准子集：Tx QEC / Tx LOL 内部校准在频率变化后是否必须重跑，还是靠跟踪校准收敛即可（需要上板对比 H10）。
 4. 环回模式 A 的安全门限默认值（Tx 衰减 ≥ 20 dB）是否合适。
