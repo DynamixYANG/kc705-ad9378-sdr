@@ -18,4 +18,8 @@ adi_project_files ad9378_kc705 [list \
   "$ad_hdl_dir/library/common/ad_iobuf.v" \
   "$ad_hdl_dir/projects/common/kc705/kc705_system_constr.xdc" ]
 
+# Implementation: timing-driven placement plus physical optimisation after placement and after routing
+# (the remaining sub-0.1 ns paths are inside the XDMA, 10G PCS and ADI TPL IP).
+set_property strategy Performance_ExplorePostRoutePhysOpt [get_runs impl_1]
+
 adi_project_run ad9378_kc705
