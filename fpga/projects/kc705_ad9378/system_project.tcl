@@ -21,5 +21,8 @@ adi_project_files ad9378_kc705 [list \
 # Implementation: timing-driven placement plus physical optimisation after placement and after routing
 # (the remaining sub-0.1 ns paths are inside the XDMA, 10G PCS and ADI TPL IP).
 set_property strategy Performance_ExplorePostRoutePhysOpt [get_runs impl_1]
+# The XDMA's PCIE_2_1 -> MIM BRAM paths (userclk1, 500 MHz, no logic, sites LOC'ed by the IP) are
+# within tens of ps either way after routing: re-route any that miss, delay-driven, as the last step.
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.TCL.POST [file normalize $FPGA_DIR/scripts/post_route_pcie.tcl] [get_runs impl_1]
 
 adi_project_run ad9378_kc705
