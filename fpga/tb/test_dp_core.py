@@ -414,6 +414,45 @@ async def test_burst_play_capture_readback(dut):
 
 
 @cocotb.test()
+async def test_burst_readback_backpressure(dut):
+    """DDR3 readback larger than the ORx FIFO while the host stalls, then reads slowly: the readback waits on
+    the packetizer's room signal (registered, one clock late) and nothing is lost, duplicated or reordered."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    tb.c2h.ready_prob = 0.0                                     # host stalled: the ORx FIFO fills
+    nbytes = 640 * 1024                                         # > 512 KB ORx FIFO
+    rng = random.Random(21)
+    data = bytes(rng.getrandbits(8) for _ in range(nbytes))
+    tb.ram.write(0x40000, data)
+    await tb.wr("BURST.ORX_BASE", 0x40000)
+    await tb.wr("BURST.ORX_LEN", nbytes)
+    await tb.wr("ORX.FIFO_HWM", 0)
+    await tb.wr("BURST.CTRL", 1 << 4)                          # READBACK
+    prev = -1
+    for _ in range(400):                                       # fill until the level stops rising
+        await Timer(2, "us")
+        lvl = await tb.rd("ORX.FIFO_LEVEL")
+        if lvl == prev:
+            break
+        prev = lvl
+    assert lvl > 128 * 1024, lvl
+    await Timer(20, "us")                                      # readback held off by room for a while
+    assert await tb.rd("ORX.FIFO_LEVEL") == lvl, "readback should be waiting on room"
+    tb.c2h.ready_prob = 0.5
+    npk = -(-nbytes // 65504)
+    pkts = await tb.packets(npk, timeout_us=4000)
+    seqs = [h["seq"] for h, _ in pkts]
+    assert seqs == list(range(seqs[0], seqs[0] + npk)), seqs
+    assert not any(h["discont"] for h, _ in pkts) and pkts[-1][0]["eob"]
+    got = [w for _, p in pkts for w in p][: nbytes // 16]
+    want = m.bytes_to_words(data)
+    bad = [i for i, (a, b) in enumerate(zip(got, want)) if a != b]
+    assert len(got) == len(want) and not bad, (len(got), len(want), bad[:8])
+    assert await tb.rd("ORX.OVERFLOWS") == 0 and await tb.rd("BURST.ERR_COUNT") == 0
+
+
+@cocotb.test()
 async def test_resample_loopback(dut):
     """Streamed Tx through TX.INTERP x2/x4/x8 (1 and 2 Tx channels) and the digital loopback: a Tx impulse
     sent for time T reaches the DAC at T + 1 (the interpolators' delays are odd), seen through the

@@ -42,7 +42,7 @@ module burst_engine #(
   input  wire [127:0]  s_cap_data,
   input  wire          s_cap_valid,
   input  wire [63:0]   s_cap_time,        // timestamp of the first sample in s_cap_data
-  output reg  [63:0]   cap_time,          // timestamp of the first captured sample (for readback)
+  output reg  [63:0]   cap_time = 64'd0,  // timestamp of the first captured sample (for readback)
   // readback to the ORx engine
   output wire [127:0]  m_rb_tdata,
   output wire          m_rb_tvalid,

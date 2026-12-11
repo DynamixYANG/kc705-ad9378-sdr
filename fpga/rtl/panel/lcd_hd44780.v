@@ -35,7 +35,9 @@ module lcd_hd44780 #(
   endfunction
   wire [22:0] init_e    = init_rom(ii);
   wire [8:0]  init_op   = init_e[22:14];
-  wire [13:0] init_wait = init_e[13:0];
+  // wait in clocks, registered (timing): ii is stable long before the next S_NEXT reads it
+  reg  [31:0] init_wait_clk = 32'd0;
+  always @(posedge clk) init_wait_clk <= init_e[13:0] * US;
 
   localparam S_POWER = 3'd0, S_NEXT = 3'd1, S_SETUP = 3'd2, S_EHI = 3'd3, S_ELO = 3'd4, S_WAIT = 3'd5;
   reg [2:0]  st = S_POWER;
@@ -59,7 +61,7 @@ module lcd_hd44780 #(
       end
       S_NEXT: begin
         if (!init_done) begin
-          single <= init_op[8]; rs <= 1'b0; val <= init_op[7:0]; wait_after <= us({18'd0, init_wait});
+          single <= init_op[8]; rs <= 1'b0; val <= init_op[7:0]; wait_after <= init_wait_clk;
           if (ii == NINIT - 2) init_done <= 1'b1;
           ii <= ii + 1;
         end else begin

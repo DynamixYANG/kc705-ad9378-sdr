@@ -467,7 +467,11 @@ module kc705_dp_core #(
     else if (c_readback && !orx_en_reg) rb_en <= 1'b1;
     else if (rb_en && pz_done && !b_rb_active) rb_en <= 1'b0;
   end
-  assign b_rb_room = rb_en && pz_running && pz_room;
+  // registered (timing: packetizer state -> burst engine FSM was a 14-level dev_clk path); has_room
+  // already keeps a 16-word margin, so one more clock of latency cannot overfill the FIFO
+  reg b_rb_room_q = 1'b0;
+  always @(posedge dev_clk) b_rb_room_q <= rb_en && pz_running && pz_room && !dev_rst_q;
+  assign b_rb_room = b_rb_room_q;
 
   wire [127:0] pz_m_tdata;
   wire         pz_m_tvalid, pz_m_tready, pz_m_tlast;
