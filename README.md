@@ -35,8 +35,8 @@ KC705 (XC7K325T) + AD9378-2 宽带发射/观测接收 SDR：FPGA 镜像、MicroB
 | PCIe XDMA Gen2 x4，BPI flash 启动 | KC705 上电从 BPI flash 加载（SW13 = 0 0 0 1 0），再开主机，链路稳定在 Gen2 x4 |
 | C2H（ORx → 主机） | ORX.DECIM /8 245.9 MB/s、/4 491.8 MB/s、/2 983.5 MB/s 无丢包（512 KB FIFO，/2 时 HWM 91%）；/1 需要 1966 MB/s，实测 1.36–1.63 GB/s，受链路限制 |
 | H2C（主机 → Tx） | TX.INTERP x8 / x4 / x2 在 16 个 AIO 并发下无欠载；x1 受链路限制 |
-| ORx 实时瀑布图 | `~/work/orx-viewer/run_orx_waterfall.sh <LO_MHz>`（台架机，C 接收 + Python 画图，GUI 下约 1–2 次丢包/秒；**尚未提交到仓库**） |
-| Tx→ORx 校准 | 初始化校准可用；把 ORx 镜像用 LO 偏移分开后 Tx 镜像 -54…-61 dBc，LOL 约 -55…-65 dBFS（接近噪底）；跟踪校准不收敛，暂停 |
+| ORx 实时瀑布图 | `tools/orx-viewer/run_orx_waterfall.sh <LO_MHz>`（C 接收 + Python 画图，GUI 下约 1–2 次丢包/秒；分支 `claude/orx-waterfall-viewer`） |
+| Tx→ORx 校准 | 只用初始化校准：ORx 放到 AUX LO 把镜像分开后，Tx 镜像 -54.7 dBc（64 KB）/ -61.1 dBc（1 MB 采集），指标 65 dB；Tx LOL 约 -55…-65 dBFS（接近 ORx 噪底，不可靠，指标 -82 dBFS）；**ORx 镜像只有 -25 dBc**（ORx1 QEC 停在 0%）；跟踪校准不收敛，暂停。详见分支 `claude/tx-cal-spec` 的 `TX_CAL_NOTES.md` |
 | 主机软件 | libkc705 / SoapyKC705 / kc705ctl 对仿真器 ctest 67/67 通过；PCIe 传输层（收线程、AIO 发送）已在真板上测速 |
 
 ### 0.3 已实现、只在仿真或未完整验证
@@ -65,16 +65,15 @@ KC705 (XC7K325T) + AD9378-2 宽带发射/观测接收 SDR：FPGA 镜像、MicroB
 | gqrx | 需要 Talise 后端；i7-6700 也跑不动 245.76 MSPS |
 | Vivado 许可证 | 60 天 Enterprise 评估许可（在 MSI 上）**2027-02-09 到期**；之前要么换 Vivado 2026.x 免费版（支持 XC7K325T，需要移植 ADI HDL），要么拿到 KC705 替换 voucher |
 
-### 0.5 只在台架机上、还没推到 GitHub 的工作
+### 0.5 台架机上的工作（2026-12-11 已推送为独立分支，未开 PR、未合并）
 
-已推送：台架分支 [`claude/orx-buffering-7`](https://github.com/DynamixYANG/kc705-ad9378-sdr/tree/claude/orx-buffering-7)（基于 `69c56e3`）。前 4 个提交与 PR 2 中的 `5660eee`…`0ba8e4a` 内容一致；第 5 个提交 `bdd70b6` 是 PR 2 没有的台架脚本 `firmware/jesd-bringup/run/`（JTAG 加载、XDMA 加载、PCIe C2H/H2C 测速、Tx PRBS、频谱/对齐测量）。脚本里写死了台架机路径 `/home/yang/...`；`tx_rt_sudo.sh` 会把 XDMA 完成线程设成实时优先级，这个做法后来证明有害（见 `docs/host.md`），不要再用。
+| 分支 | 基于 | 内容 | 与 PR 2 的关系 |
+|---|---|---|---|
+| [`claude/orx-buffering-7`](https://github.com/DynamixYANG/kc705-ad9378-sdr/tree/claude/orx-buffering-7) | `69c56e3` | 5 个提交：前 4 个与 PR 2 的 `5660eee`…`0ba8e4a` 内容一致；`bdd70b6` 是台架脚本 `firmware/jesd-bringup/run/`（JTAG 加载、XDMA 加载、PCIe C2H/H2C 测速、Tx PRBS、频谱/对齐测量） | 只有台架脚本是新的。脚本写死台架机路径 `/home/yang/...`；`tx_rt_sudo.sh` 把 XDMA 完成线程设成实时优先级，已知有害（见 `docs/host.md`），不要再用 |
+| [`claude/orx-waterfall-viewer`](https://github.com/DynamixYANG/kc705-ad9378-sdr/tree/claude/orx-waterfall-viewer) | `1ef9b17` | `tools/orx-viewer/`：C 全速率 drain + Python 频谱/瀑布图，`run_orx_waterfall.sh <LO_MHz>`，`xdma_persist.sh` | 可直接 rebase 到 PR 2 头 |
+| [`claude/tx-cal-spec`](https://github.com/DynamixYANG/kc705-ad9378-sdr/tree/claude/tx-cal-spec) | `69c56e3` | ORx 切到 AUX LO 分离 Tx/ORx 镜像、1 MB 采集、扫频脚本、`firmware/jesd-bringup/scripts/cal/TX_CAL_NOTES.md`（指标、方法、结果） | 改了 `jesd-bringup/src/main.c`，合并到 PR 2 头时需要和 Tx 建链重试（`5bd9694`）一起检查冲突 |
 
-仍未推送：
-
-| 内容 | 位置 |
-|---|---|
-| ORx 实时瀑布图 viewer | Ubuntu 台架机 `~/work/orx-viewer/` |
-| Tx 校准规格与新测量结果（镜像 -54…-61 dBc） | 台架机本地分支 `claude/tx-cal-spec` |
+目前没有已知只存在于台架机上的代码。
 
 ---
 
