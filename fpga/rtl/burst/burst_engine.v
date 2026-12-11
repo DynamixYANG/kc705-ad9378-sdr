@@ -18,6 +18,9 @@ module burst_engine #(
   input  wire          clk,
   input  wire          rst,
   input  wire [63:0]   time_now,
+  // exact DAC time of a play word taken this cycle (time_now is the Tx engine's rounded release time);
+  // capture starts at the ORx sample stamped with the first played sample's time
+  input  wire [63:0]   play_time,
   // control (clk domain; pulses already synchronized)
   input  wire          arm, abort, load, load_done, readback,
   input  wire [2:0]    mode,              // {immediate, capture, play}
@@ -192,7 +195,8 @@ module burst_engine #(
   assign rb_active     = (st == B_RB);
   assign m_rb_tdata    = rq_tdata;
   assign m_rb_tvalid   = (st == B_RB) && m_rb_room && rq_tvalid;
-  wire   cap_on        = (st == B_RUN) && do_cap && cap_nz;
+  reg         cap_wait;   // play + capture: capture waits for the first play take (it sets cap_t0)
+  wire   cap_on        = (st == B_RUN) && do_cap && cap_nz && !cap_wait;
   // ORx words reach the engine later than the time base (which is the DAC time of play data taken
   // now), so capture starts at the first word stamped at or after the RUN start time.
   reg  [63:0] cap_t0;
@@ -230,6 +234,10 @@ module burst_engine #(
         cap_nz   <= (cap_left != 32'd1);
         wq_tdata <= s_cap_data; wq_tvalid <= 1;
         if (!wq_tready) begin err_pulse <= 1; err_l <= 1; end
+      end
+      if (play_take && cap_wait) begin
+        cap_t0   <= play_time;
+        cap_wait <= 1'b0;
       end
       if (play_take) begin
         play_left <= play_left - 32'd1;
@@ -293,6 +301,7 @@ module burst_engine #(
               (mode[2] || t_next >= trig_time)) begin
             st <= B_RUN;
             cap_t0 <= t_next;
+            cap_wait <= do_play;
           end
         end
         B_RUN: begin

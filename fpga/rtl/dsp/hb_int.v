@@ -4,7 +4,9 @@
 //   z[2m+1] = u[m-M+1]                                  (centre tap 0.5 x gain 2)
 //   SPC_OUT = 2: both outputs together, out_data = {z[2m+1], z[2m]}, one out_valid per input.
 //   SPC_OUT = 1: out_stb pulls the outputs one at a time (z[2m] then z[2m+1]); the caller strobes twice per
-//                input period with a fixed phase, so each pair is read exactly once.
+//                input period with a fixed phase and says which half each strobe reads (out_ph, from the
+//                time count), so each pair is read exactly once and the output timing does not depend on
+//                when the rate was selected.
 // Latency: 12 clocks from in_valid to the pair being ready (input register + window + hb_mac + pair
 // register). The input register is replicated (max_fanout) for the window clock enables.
 `timescale 1ns/1ps
@@ -17,6 +19,7 @@ module hb_int #(
   input  wire                  in_valid,
   input  wire [31:0]           in_data,
   input  wire                  out_stb,       // SPC_OUT = 1 only
+  input  wire                  out_ph,        // SPC_OUT = 1: 0 = this strobe reads z[2m], 1 = z[2m+1]
   output reg                   out_valid,
   output reg  [SPC_OUT*32-1:0] out_data
 );
@@ -82,15 +85,13 @@ module hb_int #(
         if (pair_new) out_data <= {pair_hi, pair_lo};
       end
     end else begin : g_spc1
-      reg        second;
-      reg [31:0] hold;
+      reg [31:0] hold = 32'd0;
       always @(posedge clk) begin
         out_valid <= 1'b0;
-        if (rst) second <= 1'b0;
-        else if (out_stb) begin
+        if (out_stb && !rst) begin
           out_valid <= 1'b1;
-          if (!second) begin out_data <= pair_lo; hold <= pair_hi; second <= 1'b1; end
-          else begin out_data <= hold; second <= 1'b0; end
+          if (!out_ph) begin out_data <= pair_lo; hold <= pair_hi; end
+          else out_data <= hold;
         end
       end
     end

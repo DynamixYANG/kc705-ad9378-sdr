@@ -104,7 +104,9 @@ async def orx_decimation(dut):
         # skip the start: the windows still hold the previous run's tone (they are not reset)
         pk = max((p for p in out if 2000 <= p[0] < 1 << 62), key=lambda p: abs(p[1]))
         dut._log.info("decim /%d: impulse at %d, peak stamped %d", D, T, pk[0])
-        assert os.environ.get("CAL") or abs(pk[0] - T) <= D, (log2d, T, pk[0])
+        assert os.environ.get("CAL") or pk[0] == T, (log2d, T, pk[0])
+        # output words start on stamps == 1 mod 4D (the Tx interpolator's word grid in the core)
+        assert all((t - 1) % (4 * D) == 0 for t, _ in out[::4]), (log2d, out[0][0])
 
 
 def test_orx_decim():
@@ -187,8 +189,11 @@ async def tx_interpolation(dut):
         pull = 2 * (first + 32 * D)
         dut._log.info("interp x%d: impulse pulled at tick %d, at the DAC at tick %d (delay %d)", D, pull, pk, pk - pull)
         assert pull % (2 * D) == 0
-        assert pk - pull == {1: 47, 2: 111, 3: 215}[log2d] or os.environ.get("CAL"), pk - pull
+        assert pk - pull == {1: 47, 2: 113, 3: 221}[log2d] or os.environ.get("CAL"), pk - pull
 
 
 def test_tx_interp():
-    tbutil.run("tx_interp", [DSP / "tx_interp.v", DSP / "hb_int.v", DSP / "hb_mac.v"], "test_resample", includes=[DSP])
+    # pull grid unphased (PH_n = 0) so pulls fall on multiples of 2D; the core's phasing is checked
+    # end to end in test_dp_core.py
+    tbutil.run("tx_interp", [DSP / "tx_interp.v", DSP / "hb_int.v", DSP / "hb_mac.v"], "test_resample",
+               parameters={"PH_1": 0, "PH_2": 0, "PH_3": 0}, includes=[DSP])

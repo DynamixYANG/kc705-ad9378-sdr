@@ -21,16 +21,21 @@ class Env:
         d = self.dut
         while True:
             d.time_now.value = self.t
-            # ORx samples: every cycle, data = f(time)
-            d.s_cap_data.value = m.orx_word(self.t, [0, 1])
+            d.play_time.value = self.t
+            # ORx samples: every cycle, data = f(time), arriving ORX_LAG ticks after their time (as through
+            # the JESD Rx path; the capture start is set by the first play take, at its DAC time)
+            d.s_cap_data.value = m.orx_word(max(self.t - ORX_LAG, 0), [0, 1])
             d.s_cap_valid.value = 1
-            d.s_cap_time.value = self.t
+            d.s_cap_time.value = max(self.t - ORX_LAG, 0)
             await RisingEdge(d.clk)
             if d.play_active.value.is_resolvable and int(d.play_active.value) and int(d.m_play_tready.value):
                 self.play.append((self.t, int(d.m_play_tdata.value)))
             if d.err_pulse.value.is_resolvable:
                 self.errors += int(d.err_pulse.value)
             self.t += 2
+
+
+ORX_LAG = 64
 
 
 async def _mon(dut):

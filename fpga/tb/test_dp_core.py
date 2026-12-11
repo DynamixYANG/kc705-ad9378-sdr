@@ -260,44 +260,117 @@ async def test_burst_play_capture_readback(dut):
 
 @cocotb.test()
 async def test_resample_loopback(dut):
-    """TX.INTERP x2 and ORX.DECIM /2 through the digital loopback: a Tx impulse sent for time T comes back
-    stamped T (both filter delays compensated), and ORx samples are 2 ticks apart."""
+    """Streamed Tx through TX.INTERP x2/x4/x8 (1 and 2 Tx channels) and the digital loopback: a Tx impulse
+    sent for time T reaches the DAC at T + 1 (the interpolators' delays are odd), seen through the
+    undecimated ORx path (exact stamps). Then x2 with ORX.DECIM /2: also stamped T + 1."""
     tb = TB(dut)
     await tb.reset()
     await tb.setup_pcie()
     await tb.wr("ORX.SRC", 2)
     await tb.wr("ORX.PKT_BYTES", 512)
     await tb.wr("ORX.CHAN_MASK", 1)
-    await tb.wr("TX.INTERP", 1)
-    await tb.wr("ORX.DECIM", 1)
-    assert await tb.rd("TX.INTERP") == 1 and await tb.rd("ORX.DECIM") == 1
     await tb.wr("TX.CTRL", 1)
-    D = 2
-    T = ((await tb.now()) + 8000) & ~7
-    words = [30000] + [0] * 63                      # host sample 0 of Tx1 = impulse, rest zero
-    tb.send_tx(words, ts=T)
-    nsamp = 256
-    await tb.wr64("ORX.NUM_SAMPS", nsamp)
-    await tb.wr64("ORX.START_TIME", T - 200)
-    await tb.wr("ORX.CTRL", 0b101)
-    pkts = await tb.packets(2)
-    samples = []
-    for h, ws in pkts:
-        assert h["chan_mask"] == 1
-        for k, w in enumerate(ws):
-            for j in range(4):
-                v = (w >> (32 * j)) & 0xFFFF
-                samples.append((h["ts"] + (4 * k + j) * D, v - 0x10000 if v & 0x8000 else v))
-    ts = [t for t, _ in samples]
-    assert all(b - a == D for a, b in zip(ts, ts[1:]))
-    assert len(samples) == nsamp
-    pk = max(samples, key=lambda p: abs(p[1]))
-    dut._log.info("loopback impulse sent for %d, peak %d stamped %d", T, pk[1], pk[0])
-    assert abs(pk[0] - T) <= 2 * D, (pk, T)
-    assert pk[1] > 10000
-    await tb.wr("ORX.CTRL", 0)
+    for log2, txmask, olog2 in ((1, 1, 0), (2, 1, 0), (3, 1, 0), (1, 3, 0), (2, 3, 0), (3, 3, 0), (1, 1, 1)):
+        D = 1 << log2
+        Do = 1 << olog2
+        await tb.wr("TX.CHAN_MASK", txmask)
+        await tb.wr("TX.INTERP", log2)
+        await tb.wr("ORX.DECIM", olog2)
+        assert await tb.rd("TX.INTERP") == log2 and await tb.rd("ORX.DECIM") == olog2
+        T = ((await tb.now()) + 8000) & ~63
+        words = [30000] + [0] * 63                  # host sample 0 of Tx ch0 = impulse, rest zero
+        tb.send_tx(words, ts=T)
+        nsamp = 512
+        await tb.wr64("ORX.NUM_SAMPS", nsamp)
+        await tb.wr64("ORX.START_TIME", T - 200)
+        await tb.wr("ORX.CTRL", 0b101)
+        pkts = await tb.packets(nsamp * 4 // 512)
+        samples = []
+        for h, ws in pkts:
+            assert h["chan_mask"] == 1
+            for k, w in enumerate(ws):
+                for j in range(4):
+                    v = (w >> (32 * j)) & 0xFFFF
+                    samples.append((h["ts"] + (4 * k + j) * Do, v - 0x10000 if v & 0x8000 else v))
+        ts = [t for t, _ in samples]
+        assert all(b - a == Do for a, b in zip(ts, ts[1:]))
+        assert len(samples) == nsamp
+        pk = max(samples, key=lambda p: abs(p[1]))
+        dut._log.info("loopback x%d mask %d /%d: impulse sent for %d, peak %d stamped %d (T%+d)", D, txmask, Do,
+                      T, pk[1], pk[0], pk[0] - T)
+        assert pk[0] - T == 1, (log2, txmask, olog2, pk, T)
+        assert pk[1] > 10000
+        await tb.wr("ORX.CTRL", 0)
+        for _ in range(200):
+            await RisingEdge(dut.dev_clk)
     await tb.wr("TX.INTERP", 0)
     await tb.wr("ORX.DECIM", 0)
+    await tb.wr("TX.CHAN_MASK", 3)
+
+
+@cocotb.test()
+async def test_burst_align(dut):
+    """Burst play + capture through the digital loopback, as the bring-up align test: 1 Tx and 1 ORx slot,
+    immediate trigger, a triangular marker centred on host sample 64. Same rate x1/x2/x4/x8 at 3 arm phases:
+    the marker centroid comes back at capture index 64. Mixed rates (Tx x1 with ORx /2../8, Tx x2..x8 with
+    ORx x1) check each side's timestamps on its own. All to within 1 device tick."""
+    tb = TB(dut)
+    await tb.reset()
+    await tb.setup_pcie()
+    nw = 512
+    wave = [0] * nw
+    for t in range(57, 72):
+        a = 16000 - 2000 * abs(t - 64)
+        wave[t] = ((-a & 0xFFFF) << 16) | (a & 0xFFFF)
+    tb.ram.write(0x10000, b"".join(x.to_bytes(4, "little") for x in wave))
+    await tb.wr("TX.CHAN_MASK", 1)
+    await tb.wr("ORX.CHAN_MASK", 1)
+    await tb.wr("ORX.SRC", 2)
+    res = {}
+    combos = [(a, a, ph) for a in (0, 1, 2, 3) for ph in range(3)]
+    combos += [(0, 1, 0), (0, 2, 0), (0, 3, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)]
+    for log2, olog2, ph in combos:
+        D, Do = 1 << log2, 1 << olog2
+        await tb.wr("TX.INTERP", log2)
+        await tb.wr("ORX.DECIM", olog2)
+        await tb.wr("BURST.CTRL", 2)                     # abort
+        await tb.wr("BURST.CTRL", 0)
+        await tb.wr("BURST.TX_BASE", 0x10000)
+        await tb.wr("BURST.TX_LEN", nw * 4)
+        await tb.wr("BURST.TX_REPEAT", 1)
+        await tb.wr("BURST.ORX_BASE", 0x40000)
+        ol = max(1024, 1024 * D // Do)
+        await tb.wr("BURST.ORX_LEN", ol)
+        await tb.wr("BURST.MODE", 0b111)                 # play + capture, immediate
+        for _ in range(ph * 3 + log2):
+            await RisingEdge(dut.dev_clk)
+        await tb.wr("BURST.CTRL", 1)
+        await tb.wr("BURST.CTRL", 0)
+        for _ in range(400):
+            if (await tb.rd("BURST.STATUS")) & 4:
+                break
+            await Timer(200, "ns")
+        assert (await tb.rd("BURST.STATUS")) & 4
+        cap = tb.ram.read(0x40000, ol)
+        iv = []
+        for k in range(ol // 4):
+            v = int.from_bytes(cap[4 * k:4 * k + 2], "little")
+            iv.append(v - 0x10000 if v & 0x8000 else v)
+        pw = [x * x for x in iv]
+        c = sum(k * p for k, p in enumerate(pw)) / sum(pw)
+        # marker time from the capture's own stamps vs. its DAC time (first played sample + 64 samples)
+        t0, s0 = int(dut.u_burst.cap_t0.value), int(dut.u_burst.cap_time.value)
+        off = s0 + c * Do - (t0 + 64 * D)
+        dut._log.info("align Tx x%d ORx /%d phase %d: centroid %.3f, offset %.2f ticks", D, Do, ph, c, off)
+        if log2 == olog2:
+            assert s0 == t0, (s0, t0)                    # capture starts on the first played sample
+        res[(log2, olog2, ph)] = off
+    await tb.wr("TX.INTERP", 0)
+    await tb.wr("ORX.DECIM", 0)
+    await tb.wr("ORX.SRC", 0)
+    await tb.wr("TX.CHAN_MASK", 3)
+    bad = {k: v for k, v in res.items() if abs(v) > 1.0}
+    assert not bad, bad
 
 
 def test_dp_core():

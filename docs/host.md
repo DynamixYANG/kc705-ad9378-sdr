@@ -114,8 +114,13 @@ them with the streams stopped (Soapy refuses a rate change while a stream is ope
   and alias rejection about 70 dB; interpolator images -70 to -110 dBc.
 * Decimation carries one ORx stream (the AD9378-2 has one ORx path at a time anyway).
 * Timestamps stay in profile-rate ticks: consecutive host samples are N ticks apart, and the FPGA corrects
-  the ORx stamps and the Tx start time for the filter delay, so a Tx burst at time T and the ORx sample
-  stamped T still line up (checked in the `test_resample_loopback` simulation).
+  the ORx stamps and the Tx start time for the filter delay. ORx stamps are exact (the sample's time at the
+  ADC). With interpolation the filter delays are odd, so a Tx word stamped T (a multiple of the word size
+  in ticks) reaches the DAC at T + 1; decimated ORx words start on stamps 1 mod 4N, the same grid, so the
+  digital loopback lines up sample for sample. The decimation and interpolation phases are locked to the
+  time counter, so this holds after any rate change or re-arm. DDR3 burst play + capture starts the capture
+  at the first played sample's exact DAC time. Checked in simulation: `test_resample_loopback`,
+  `test_burst_align` (test_dp_core.py).
 
 Tx and ORx share the RF PLL, so tuning one direction tunes both (except in `fdd_2t1r_split`, where RX
 tunes the AUX LO). Sample rate sets the FPGA factor, or selects a profile (and re-links JESD) when needed. TX gain is minus the attenuation (0.05 dB steps); RX gain maps to the ORx gain table index.

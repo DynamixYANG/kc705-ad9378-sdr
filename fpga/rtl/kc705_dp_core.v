@@ -284,13 +284,18 @@ module kc705_dp_core #(
   // DAC time of a word taken this cycle: iq_unpack register (2 ticks), or the interpolator latency
   // (tx_interp.v; measured in test_resample.py)
   reg  [63:0] time_out = 64'd0;   // time_now advances by 2 per clock, so this register equals time_now + lat
-  // Interpolated: the real delay is 49 / 113 / 217 ticks (tx_interp 47 / 111 / 215 + the dac_bus register)
-  // but words are pulled on a fixed cadence (every 2D or 4D ticks), so the release offset is chosen so
-  // that the pull lands nearest: a word-aligned timestamp T reaches the DAC at T+1 / T+1 / T-7
-  // (under one host sample; test_dp_core.py loopback x2 stamps T+3, ORx stamp rounding included).
-  wire [63:0] tx_lat = (d_tx_interp == 2'd1) ? 64'd49 : (d_tx_interp == 2'd2) ? 64'd112 :
+  // Interpolated: the DAC delay is 51 / 117 / 225 ticks (tx_interp + the dac_bus register; tx_dly
+  // below). tx_interp pulls on a grid phased so that a word stamped T (a multiple of the pull cadence)
+  // reaches the DAC at T + 1, so the release offset is delay - 1.
+  wire [63:0] tx_lat = (d_tx_interp == 2'd1) ? 64'd50 : (d_tx_interp == 2'd2) ? 64'd116 :
                        (d_tx_interp == 2'd3) ? 64'd224 : 64'd4;
   always @(posedge dev_clk) time_out <= time_now + tx_lat + 64'd2;
+  // exact DAC time of a word taken this cycle (no cadence rounding): the burst engine starts its
+  // capture at the first played sample's time, so a digital loopback lines up to the tick
+  reg  [63:0] play_time = 64'd0;
+  wire [63:0] tx_dly = (d_tx_interp == 2'd1) ? 64'd51 : (d_tx_interp == 2'd2) ? 64'd117 :
+                       (d_tx_interp == 2'd3) ? 64'd225 : 64'd4;
+  always @(posedge dev_clk) play_time <= time_now + tx_dly + 64'd2;
 
   // ================================================================ Tx path (pkt -> dev)
   wire [127:0] eng_rx_tdata;   // transport -> Tx engine
@@ -351,7 +356,7 @@ module kc705_dp_core #(
   end
 
   burst_engine #(.AW(DDR_AW), .FIFO_BYTES(BURST_FIFO_BYTES)) u_burst (
-    .clk(dev_clk), .rst(dev_rst_q), .time_now(time_out),
+    .clk(dev_clk), .rst(dev_rst_q), .time_now(time_out), .play_time(play_time),
     .arm(c_arm), .abort(c_abort), .load(c_load), .load_done(c_load_done), .readback(c_readback),
     .mode(d_b_mode), .tx_base(d_b_tx_base + DDR_BASE), .tx_len(d_b_tx_len), .tx_repeat(d_b_tx_rep),
     .orx_base(d_b_orx_base + DDR_BASE), .orx_len(d_b_orx_len), .trig_time(d_b_trig),
