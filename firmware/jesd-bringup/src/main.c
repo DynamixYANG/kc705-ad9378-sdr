@@ -350,6 +350,20 @@ static void orx_lo(int aux, int32_t off_khz)
 	orx_on_aux = aux;
 	TALISE_getPllsLockStatus(&talDevice, &pll);
 	radio_resume(was);
+	if (radio_is_on) {                       /* source applies on an ORx enable rising edge */
+		TALISE_setRxTxEnable(&talDevice, TAL_RXOFF_EN, TAL_TX1);
+		delay_ms(5);
+		TALISE_setRxTxEnable(&talDevice, TAL_ORX1_EN, TAL_TX1);
+	}
+	{
+		taliseObsRxLoSource_t s1 = 0, s2 = 0;
+		uint64_t fa = 0, fr = 0;
+		TALISE_getOrxLoSource(&talDevice, &s1, &s2);
+		TALISE_getRfPllFrequency(&talDevice, TAL_AUX_PLL, &fa);
+		TALISE_getRfPllFrequency(&talDevice, TAL_RF_PLL, &fr);
+		cprintf("  readback: ORx1 LO source %s, RF PLL %u kHz, AUX PLL %u kHz\r\n", s1 ? "AUX" : "RF",
+			(unsigned)(fr / 1000u), (unsigned)(fa / 1000u));
+	}
 	if (aux)
 		cprintf("ORx1 LO = AUX PLL, RF LO %+d kHz, PLL lock 0x%x%s\r\n", (int)off_khz, pll, r ? " (API ERROR)" : "");
 	else

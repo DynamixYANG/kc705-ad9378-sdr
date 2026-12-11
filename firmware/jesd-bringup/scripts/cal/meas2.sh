@@ -6,10 +6,10 @@
 here=$(cd "$(dirname "$0")" && pwd)
 t=$1; ft=${2:--10000}; sc=${3:-1000}
 tty=${4:-/dev/serial/by-id/usb-Silicon_Labs_CP2103_USB_to_UART_Bridge_Controller_0001-if00-port0}
-d=${ORXOFF_KHZ:-0}
+d=${ORXOFF_KHZ:-0}; nb=${CAPBYTES:-1048576}
 mkdir -p cap
 c() { printf '%s\r' "$1" > "$tty"; sleep "${2:-1}"; }
-grab() { c 'cap 65536 0' 2; timeout 120 xsct "$here/dump.tcl" 65536 "cap/$1.bin" >/dev/null 2>&1; }
+grab() { c "cap $nb 0" 2; timeout 300 xsct "$here/dump.tcl" $nb "cap/$1.bin" >/dev/null 2>&1; }
 c 'txatt 0'; c "cw $ft $sc"; grab "${t}_cw"
 c "cw $ft 0"; grab "${t}_off"
 c 'txatt 30000'
