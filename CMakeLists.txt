@@ -75,7 +75,7 @@ if(KC705_BUILD_TESTS)
             host/tests/test_udp.cpp
             host/tests/test_pcie.cpp
             host/tests/test_link.cpp)
-        target_include_directories(kc705_tests PRIVATE host/sim)
+        target_include_directories(kc705_tests PRIVATE host/sim host/libkc705/src)
         target_link_libraries(kc705_tests kc705 GTest::gtest_main)
         target_compile_definitions(kc705_tests PRIVATE KC705_SIM_PATH="$<TARGET_FILE:kc705-sim>")
         add_dependencies(kc705_tests kc705-sim)

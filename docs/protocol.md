@@ -37,8 +37,10 @@ Payload starts at byte 32 (128-bit aligned).
 ### PCIe (XDMA)
 
 * Registers: `/dev/xdmaN_user` (AXI-Lite BAR), mmap'd.
-* ORx: `/dev/xdmaN_c2h_0`; every `read()` returns exactly one packet (TLAST at end of packet).
-  Packet payload size is `ORX.PKT_BYTES`.
+* ORx: `/dev/xdmaN_c2h_0`. The FPGA ends each packet with TLAST, but the host treats the reads as a byte
+  stream and frames packets by their headers: a packet longer than one C2H descriptor (64 KB) comes back
+  split and padded, and data left in the C2H path by an earlier stream comes first (dropped up to the
+  first SOB packet). Packet payload size is `ORX.PKT_BYTES`, at most 65504 so a packet fits one descriptor.
 * Tx: `/dev/xdmaN_h2c_0`; every `write()` is one packet. Flow control is PCIe back-pressure.
 * `c2h_1` / `h2c_1` are reserved (second stream / burst load).
 

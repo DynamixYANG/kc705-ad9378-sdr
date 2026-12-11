@@ -65,7 +65,8 @@ public:
 };
 
 // Factories. Args keys:
-//   pcie: dev=/dev/xdma0 (prefix of the XDMA character devices), bar_size
+//   pcie: dev=/dev/xdma0 (prefix of the XDMA character devices), bar_size, dma_payload,
+//         rx_bufs (ORx packets read ahead by a thread, default 32; 0 = read in recv())
 //   sfp:  addr=192.168.10.2, ctrl_port, data_port, timeout_ms, retries
 //   mock: see sim/MockTransport.cpp
 std::unique_ptr<Transport> makePcieTransport(const Args &args);
