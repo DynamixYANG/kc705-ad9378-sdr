@@ -393,3 +393,24 @@ TEST(Pcie, TxSchedulingOptionsApplyToTheSendingThread)
     std::remove((dev + "_user").c_str());
     rmdir(dir);
 }
+
+TEST(Aio, LargerPacketThanTheBuffersStillLandsInOrder)
+{
+    char path[] = "/tmp/kc705aioXXXXXX";
+    int fd = mkstemp(path);
+    ASSERT_GE(fd, 0);
+    std::vector<uint8_t> want;
+    {
+        AioWriter w(fd, 1000, 4);
+        ASSERT_TRUE(w.ok());
+        for (size_t len : {500u, 1000u, 9000u, 300u}) {
+            std::vector<uint8_t> p(len);
+            for (size_t k = 0; k < len; k++) p[k] = uint8_t(len + k);
+            ASSERT_TRUE(w.send(p.data(), p.size(), 1000000));
+            want.insert(want.end(), p.begin(), p.end());
+        }
+    }
+    ::close(fd);
+    EXPECT_EQ(readAll(path), want);
+    std::remove(path);
+}

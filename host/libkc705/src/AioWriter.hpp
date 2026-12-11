@@ -9,11 +9,13 @@
 #pragma once
 
 #include <linux/aio_abi.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -30,7 +32,11 @@ public:
             ctx_ = 0;
             return;
         }
-        bufs_.assign(depth_, std::vector<uint8_t>(maxBytes));
+        // Page-aligned, locked buffers: a 64 KB packet maps onto exactly 16 page descriptors (the XDMA
+        // descriptor ring, 2048 entries, then never splits a packet at its wrap point), and the pages stay
+        // resident (no faults or NUMA-balancing migrations while the driver pins them).
+        bufSize_ = (maxBytes + kPage - 1) / kPage * kPage;
+        for (size_t i = 0; i < depth_; i++) bufs_.push_back(alloc(bufSize_));
         iocbs_.resize(depth_);
         busy_.assign(depth_, false);
         ok_ = true;
@@ -43,6 +49,7 @@ public:
         } catch (...) {
         }
         syscall(SYS_io_destroy, ctx_);
+        for (Buf &b : bufs_) release(b);
     }
     AioWriter(const AioWriter &) = delete;
     AioWriter &operator=(const AioWriter &) = delete;
@@ -58,14 +65,14 @@ public:
         if (inflight_ == depth_ && !reap(1, timeoutUs)) return false;
         size_t slot = 0;
         while (busy_[slot]) slot++;
-        if (n > bufs_[slot].size()) bufs_[slot].resize(n);
-        std::memcpy(bufs_[slot].data(), p, n);
+        if (n > bufSize_) grow(n);   // waits for every write in flight; `slot` stays free
+        std::memcpy(bufs_[slot].p, p, n);
         iocb &cb = iocbs_[slot];
         std::memset(&cb, 0, sizeof(cb));
         cb.aio_data = slot;
         cb.aio_lio_opcode = IOCB_CMD_PWRITE;
         cb.aio_fildes = uint32_t(fd_);
-        cb.aio_buf = uint64_t(uintptr_t(bufs_[slot].data()));
+        cb.aio_buf = uint64_t(uintptr_t(bufs_[slot].p));
         cb.aio_nbytes = n;
         cb.aio_offset = int64_t(offset_);   // ignored by the H2C stream engine; ordered data in a file
         iocb *list[1] = {&cb};
@@ -123,7 +130,39 @@ private:
     size_t depth_;
     aio_context_t ctx_ = 0;
     bool ok_ = false;
-    std::vector<std::vector<uint8_t>> bufs_;
+    static constexpr size_t kPage = 4096;
+    struct Buf {
+        uint8_t *p = nullptr;
+        size_t n = 0;
+    };
+    static Buf alloc(size_t n)
+    {
+        Buf b;
+        b.p = static_cast<uint8_t *>(std::aligned_alloc(kPage, n));
+        if (!b.p) throw std::bad_alloc();
+        b.n = n;
+        ::mlock(b.p, n);   // best effort (RLIMIT_MEMLOCK)
+        return b;
+    }
+    static void release(Buf &b)
+    {
+        if (!b.p) return;
+        ::munlock(b.p, b.n);
+        std::free(b.p);
+        b.p = nullptr;
+    }
+    // A packet larger than the buffers: wait for every write in flight, then reallocate them all.
+    void grow(size_t n)
+    {
+        drain(-1);
+        bufSize_ = (n + kPage - 1) / kPage * kPage;
+        for (Buf &b : bufs_) {
+            release(b);
+            b = alloc(bufSize_);
+        }
+    }
+    std::vector<Buf> bufs_;
+    size_t bufSize_ = 0;
     std::vector<iocb> iocbs_;
     std::vector<bool> busy_;
     size_t inflight_ = 0;
