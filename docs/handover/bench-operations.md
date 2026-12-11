@@ -50,7 +50,11 @@
 | H2C | TX.INTERP x8 / x4 / x2 | 16 个 AIO 并发时无欠载（x2 只有启动时 1 次） |
 | H2C | x1 | 链路上限 |
 
-## 5. ORx 实时瀑布图（台架机，未入库）
+## 5. 台架脚本
+
+`firmware/jesd-bringup/run/` 在分支 `claude/orx-buffering-7`（提交 `bdd70b6`）上：`load*.tcl`（JTAG 加载 bit + 固件）、`xdma_load*.sh`、`pcie/run_c2h*.sh` / `run_h2c*.sh`（吞吐测试）、`txprbs.py`、`meas.sh` / `spectrum.py` / `align.py`。路径写死为台架机 `/home/yang/...`。`tx_rt_sudo.sh` 给 `cmpl_status_th` 设实时优先级，已知有害，不要用。
+
+## 6. ORx 实时瀑布图（台架机，未入库）
 
 ```
 ~/work/orx-viewer/run_orx_waterfall.sh <LO_MHz>
@@ -58,12 +62,12 @@
 
 C 程序从 `/dev/xdma0_c2h_0` 收数据，Python 画瀑布图。开 GUI 时大约每秒 1–2 次丢包（i7-6700 CPU 不够）。这个工具还没提交到仓库，计划放到 `tools/orx-viewer/`。
 
-## 6. 软件现状的限制
+## 7. 软件现状的限制
 
 * `kc705-cfgd` 只有 sim 后端，所以 SoapySDR / gqrx / `kc705ctl` 现在打不开真板。真板只能用 jesd-bringup 的 UART 控制台 + 直接读 `/dev/xdma*`。
 * gqrx 即使有了后端，i7-6700 也撑不住 245.76 MSPS，需要 FPGA 抽取。
 
-## 7. 校准现状
+## 8. 校准现状
 
 * `docs/calibration.md` 是 round 6 的测量（镜像 -32 dBc 左右）。之后用 LO 偏移把 ORx 自身镜像和 Tx 镜像分开，Tx 镜像实际 **-54…-61 dBc**，LOL 约 -55…-65 dBFS（接近噪底）。这部分结果和规格在台架机本地分支 `claude/tx-cal-spec`，尚未推送。
 * 跟踪校准（Tx QEC / LOL）只在 ORx 关闭时推进，连续采集 ORx 时不收敛；Tx 校准暂停。

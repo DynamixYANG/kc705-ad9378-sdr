@@ -67,11 +67,14 @@ KC705 (XC7K325T) + AD9378-2 宽带发射/观测接收 SDR：FPGA 镜像、MicroB
 
 ### 0.5 只在台架机上、还没推到 GitHub 的工作
 
+已推送：台架分支 [`claude/orx-buffering-7`](https://github.com/DynamixYANG/kc705-ad9378-sdr/tree/claude/orx-buffering-7)（基于 `69c56e3`）。前 4 个提交与 PR 2 中的 `5660eee`…`0ba8e4a` 内容一致；第 5 个提交 `bdd70b6` 是 PR 2 没有的台架脚本 `firmware/jesd-bringup/run/`（JTAG 加载、XDMA 加载、PCIe C2H/H2C 测速、Tx PRBS、频谱/对齐测量）。脚本里写死了台架机路径 `/home/yang/...`；`tx_rt_sudo.sh` 会把 XDMA 完成线程设成实时优先级，这个做法后来证明有害（见 `docs/host.md`），不要再用。
+
+仍未推送：
+
 | 内容 | 位置 |
 |---|---|
 | ORx 实时瀑布图 viewer | Ubuntu 台架机 `~/work/orx-viewer/` |
 | Tx 校准规格与新测量结果（镜像 -54…-61 dBc） | 台架机本地分支 `claude/tx-cal-spec` |
-| 上板调试本地分支 | 台架机本地分支 `claude/orx-buffering-7`（大部分已作为补丁进入 PR 2，需核对差异） |
 
 ---
 
