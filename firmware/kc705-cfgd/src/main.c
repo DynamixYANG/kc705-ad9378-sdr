@@ -132,6 +132,7 @@ static void help(void)
             "  calstat               init / tracking calibration status\r\n"
             "  window <ms>           ORx-off window for Tx tracking cals (job)\r\n"
             "  temp                  AD9378 temperature\r\n"
+            "  dcoff <hex>           ORx digital DC offset enable (4 = ORx1, 8 = ORx2, 0 = off)\r\n"
             "  spilog 0|1            print every AD9378 SPI access\r\n"
             "  r <addr> | w <addr> <v>  AD9378 register read / write (hex)\r\n");
 }
@@ -193,6 +194,9 @@ static void console(char *line)
         call(KC705_OP_TRACK_CAL_RUN_WINDOW, a, 1);
     } else if (!strcmp(line, "temp")) {
         if (call(KC705_OP_TEMPERATURE, NULL, 0) == KC705_RPC_ST_OK) cprintf("%d mdegC\r\n", (int)cresp[2]);
+    } else if (!strcmp(line, "dcoff") && arg) {
+        if (srv.job.state == KC705_JOB_RUNNING) cprintf("-> BUSY\r\n");
+        else if (kc705_radio_talise_set_dc_offset(&radio, (uint8_t)strtoul(arg, NULL, 16))) cprintf("-> HW_ERROR\r\n");
     } else if (!strcmp(line, "spilog") && arg) {
         hal_log_spi = arg[0] == '1';
     } else if (!strcmp(line, "r") && arg) {

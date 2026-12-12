@@ -45,6 +45,7 @@ typedef struct {
     uint32_t track_mask;    /* tracking cals enabled in the device */
     uint32_t api_version, arm_version;
     uint32_t tx_link_retries; /* retries the last Tx link start needed */
+    uint8_t dc_offset_mask;   /* ORx digital DC offset enable, see kc705_radio_talise_set_dc_offset */
     /* called about every millisecond while a step waits (init cals, PLL lock, link retries, ARM load), so
      * main.c can answer JOB_STATUS / STATUS during long jobs */
     void (*idle)(void *arg);
@@ -58,5 +59,8 @@ void kc705_radio_talise_init(kc705_radio_talise_t *r);
 /* console helpers (main.c) */
 void kc705_radio_talise_print_status(kc705_radio_talise_t *r);
 void kc705_radio_talise_print_cals(kc705_radio_talise_t *r);
+/* ORx digital DC offset correction (TALISE_setDigDcOffsetEn mask: 0x04 ORx1, 0x08 ORx2); applied now if the
+ * ARM is up and at every TRACK_CALS step. Returns 0 or a HW_ERROR code. */
+int kc705_radio_talise_set_dc_offset(kc705_radio_talise_t *r, uint8_t mask);
 
 #endif

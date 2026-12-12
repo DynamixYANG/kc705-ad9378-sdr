@@ -422,7 +422,7 @@ static int rt_track_cals(void *c, uint32_t mask)
     if (a != TALACT_NO_ACTION) return tal_fail("TALISE_enableTrackingCals", a);
     TALISE_getEnabledTrackingCals(&talDevice, &en);
     r->track_mask = en;
-    TALISE_setDigDcOffsetEn(&talDevice, 0); /* as in the verified jesd-bringup sequence */
+    TALISE_setDigDcOffsetEn(&talDevice, r->dc_offset_mask); /* 0 = as in the verified jesd-bringup sequence */
     LOG("[8] tracking cals requested 0x%02x, enabled 0x%02x; radio on\r\n", (unsigned)mask, (unsigned)en);
     return radio_on(r);
 }
@@ -736,6 +736,17 @@ void kc705_radio_talise_init(kc705_radio_talise_t *r)
     r->tx_atten_mdb[0] = r->tx_atten_mdb[1] = TX_ATTEN_DEFAULT_MDB;
     r->orx_gain[0] = r->orx_gain[1] = ORX_GAIN_DEFAULT;
     r->lo_hz[0] = r->lo_hz[1] = 2400000000ull;
+}
+
+int kc705_radio_talise_set_dc_offset(kc705_radio_talise_t *r, uint8_t mask)
+{
+    uint8_t rb = 0;
+    r->dc_offset_mask = mask & 0x0Cu;
+    if (!r->arm_up) return 0;
+    TAL(TALISE_setDigDcOffsetEn(&talDevice, r->dc_offset_mask));
+    TALISE_getDigDcOffsetEn(&talDevice, &rb);
+    LOG("ORx digital DC offset enable 0x%x (read back 0x%x)\r\n", r->dc_offset_mask, rb);
+    return 0;
 }
 
 void kc705_radio_talise_print_status(kc705_radio_talise_t *r)
