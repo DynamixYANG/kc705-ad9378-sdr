@@ -86,6 +86,7 @@ RpcReply RpcClient::call(uint16_t op, const std::vector<uint32_t> &args, double 
     req.push_back(uint32_t(args.size()));
     req.insert(req.end(), args.begin(), args.end());
     t_.writeBlock(KC705_MBOX_REQ_BUF, req.data(), req.size());
+    t_.write32(KC705_MBOX_RESP_STATUS, 0); // drop a stale DONE left by an earlier client (we hold the lock)
     t_.write32(KC705_MBOX_DOORBELL, KC705_MBOX_DOORBELL_GO_MASK | seq);
 
     const auto start = Clock::now();

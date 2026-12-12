@@ -42,7 +42,8 @@ class RpcClient:
     def __init__(self, transport, timeout=2.0):
         self.t = transport
         self.timeout = timeout
-        self.seq = os.getpid() & 0xFFFF
+        # random start: back-to-back CLI processes must not reuse the previous process's sequence numbers
+        self.seq = int.from_bytes(os.urandom(2), "little")
         self.token = (os.getpid() << 8 | 0x5A) & 0xFFFFFFFF or 1
 
     def _lock(self):
@@ -70,6 +71,7 @@ class RpcClient:
         try:
             self.seq = (self.seq + 1) & 0xFFFF
             self.t.write_block(regmap.MBOX_REQ, [(self.seq << 16) | code, len(args)] + args)
+            self.t.write32(RESP_STATUS, 0)  # drop a stale DONE left by an earlier client (we hold the lock)
             self.t.write32(DOORBELL, GO | self.seq)
             deadline = time.monotonic() + (timeout or self.timeout)
             while True:
