@@ -25,6 +25,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <chrono>
 #include <complex>
 #include <cstdio>
 #include <fstream>
@@ -737,12 +738,17 @@ void MainWindow::refreshJesd()
 
 QWidget *MainWindow::buildBurstTab()
 {
-    auto *g = new QGroupBox("ORx 采集到 DDR3 并读回（burst 引擎；采集时占用 ORX.SRC / ORX.DECIM，请先停流）");
+    auto *g = new QGroupBox("ORx 采集（采集时占用 ORX.SRC / ORX.DECIM，请先停掉其他流）");
     auto *l = new QHBoxLayout(g);
+    capMode_ = new QComboBox;
+    capMode_->addItems({"ORx 流", "DDR3 burst"});
+    capMode_->setToolTip("ORx 流：直接按 ORX.DECIM 速率收 N 个样点（/1 超过 PCIe 能力，用 /2 及以上）。\n"
+                         "DDR3 burst：线速采到 DDR3 再读回。");
     capSrc_ = new QComboBox;
     capSrc_->addItems({"0 JESD ORx", "1 时间斜坡", "2 Tx 数字环回", "3 DDR3"});
     capDecim_ = new QComboBox;
     capDecim_->addItems({"/1", "/2", "/4", "/8"});
+    capDecim_->setCurrentIndex(3); // 61.44 MSPS: fits the PCIe and UDP links
     capSamples_ = new QSpinBox;
     capSamples_->setRange(1024, 4 * 1024 * 1024);
     capSamples_->setValue(65536);
@@ -754,6 +760,7 @@ QWidget *MainWindow::buildBurstTab()
     capView_->addItems({"频谱", "时域 I/Q"});
     auto *cap = new QPushButton("采集");
     auto *save = new QPushButton("保存 .cf32");
+    l->addWidget(capMode_);
     l->addWidget(new QLabel("源"));
     l->addWidget(capSrc_);
     l->addWidget(new QLabel("抽取"));
@@ -791,36 +798,63 @@ void MainWindow::doCapture()
 {
     const uint32_t src = uint32_t(capSrc_->currentIndex()), log2 = uint32_t(capDecim_->currentIndex());
     const size_t n = size_t(capSamples_->value());
+    const int mode = capMode_->currentIndex();
     capInfo_->setText("采集中...");
-    worker_.post("capture", [this, src, log2, n](Device &d) {
+    worker_.post("capture", [this, src, log2, n, mode](Device &d) {
         auto &t = d.transport();
         const uint32_t oldSrc = t.read32(KC705_ORX_SRC);
         const unsigned oldTx = d.txRateLog2(), oldOrx = d.orxRateLog2();
         t.write32(KC705_ORX_SRC, src);
         if (d.hasResampler()) d.setRateLog2(oldTx, log2);
         const double fs = d.sampleRate() / double(1u << (d.hasResampler() ? log2 : 0));
-        kc705::BurstManager b(t);
-        kc705::BurstArm a;
-        a.play = false;
-        a.capture = true;
-        a.immediate = true;
-        a.captureTimes = n;
-        a.captureChans = {0};
+        const bool burst = mode == 1;
         std::vector<std::complex<float>> x(n + 64);
         void *buffs[1] = {x.data()};
         uint64_t first = 0;
         size_t got = 0;
-        try {
-            b.arm(a);
-            if (!b.waitDone(10.0)) throw kc705::Error("burst capture did not finish (BURST.STATUS " + std::to_string(b.status()) + ")");
-            got = b.readback(kc705::HostFormat::CF32, buffs, x.size(), first, 10.0);
-        } catch (...) {
+        auto restore = [&] {
             t.write32(KC705_ORX_SRC, oldSrc);
             if (d.hasResampler()) d.setRateLog2(oldTx, oldOrx);
+        };
+        try {
+            if (burst) {
+                kc705::BurstManager b(t);
+                kc705::BurstArm a;
+                a.play = false;
+                a.capture = true;
+                a.immediate = true;
+                a.captureTimes = n;
+                a.captureChans = {0};
+                b.arm(a);
+                if (!b.waitDone(10.0)) throw kc705::Error("burst capture did not finish (BURST.STATUS " + std::to_string(b.status()) + ")");
+                got = b.readback(kc705::HostFormat::CF32, buffs, x.size(), first, 10.0);
+            } else {
+                auto rx = d.makeRx({0}, kc705::HostFormat::CF32, KC705_FORMAT_SC16);
+                rx->start(false, 0, n);
+                bool firstPkt = true;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (got < n) {
+                    void *p[1] = {x.data() + got};
+                    int flags = 0;
+                    uint64_t ticks = 0;
+                    int r = rx->read(p, n - got, flags, ticks, 100000);
+                    if (r == kc705::kTimeout) {
+                        if (std::chrono::steady_clock::now() > deadline) throw kc705::Error("ORx capture timed out");
+                        continue;
+                    }
+                    if (r < 0) throw kc705::Error("ORx capture failed (code " + std::to_string(r) + "): try a higher decimation");
+                    if (firstPkt) first = ticks;
+                    firstPkt = false;
+                    got += size_t(r);
+                    if (flags & kc705::kFlagEndBurst) break;
+                }
+                rx->stop();
+            }
+        } catch (...) {
+            restore();
             throw;
         }
-        t.write32(KC705_ORX_SRC, oldSrc);
-        if (d.hasResampler()) d.setRateLog2(oldTx, oldOrx);
+        restore();
         x.resize(got);
         ui([this, x = std::move(x), fs, first, got]() mutable {
             lastCapture_ = x;

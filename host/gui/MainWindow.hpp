@@ -94,7 +94,7 @@ private:
     QLabel *prbsResult_;
 
     // burst
-    QComboBox *capSrc_, *capDecim_, *capView_, *capFft_;
+    QComboBox *capMode_, *capSrc_, *capDecim_, *capView_, *capFft_;
     QSpinBox *capSamples_;
     SpectrumView *spectrum_;
     QLabel *capInfo_;
