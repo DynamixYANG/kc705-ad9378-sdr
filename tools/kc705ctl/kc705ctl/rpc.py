@@ -93,7 +93,7 @@ class RpcClient:
         deadline = time.monotonic() + timeout
         last = None
         while True:
-            _, w = self.call("JOB_STATUS", [job_id])
+            _, w = self.call("JOB_STATUS", [job_id], timeout=5.0)
             state, step, err = w[0], w[1], w[2]
             if progress and step != last:
                 progress(step)

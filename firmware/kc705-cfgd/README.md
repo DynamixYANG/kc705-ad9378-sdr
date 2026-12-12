@@ -4,7 +4,27 @@
 the radio through `src/radio.h` (`kc705_radio_ops_t`). Two backends:
 
 * `radio_sim.c` (done): software model, compiled into the host simulator and tests.
-* `radio_talise.c` (next): AD9378-2 through the ADI Talise API. The no-OS `projects/adrv9009/src/app/`
+* `radio_talise.c` (written, board test pending): AD9378-2 through the ADI Talise API, reusing the
+  verified jesd-bringup platform layer and sequence. `main.c` serves the mailbox, starts INIT at
+  power-up, publishes FW_HEARTBEAT and has a UART console (`help`).
+
+Build and load:
+
+```
+cd firmware/jesd-bringup && scripts/fetch_talise.sh && python3 scripts/gen_sources.py
+cd ../kc705-cfgd && scripts/check_host.sh        # host gcc compile + link against the Talise API
+xsct scripts/build_fw.tcl [system_top.xsa]       # -> build/kc705_cfgd.elf
+xsct: connect; targets -set -filter {name =~ "MicroBlaze*"}; stop; dow build/kc705_cfgd.elf; con
+```
+
+On the board only `tx491_orx491` exists (the FPGA links are fixed at 9.8304 Gb/s); use cases that
+recommend `tx245_orx245` keep the current profile. JESD PRBS, eye scan, custom gain tables and an
+external 10 MHz reference answer NOT_SUPPORTED. The backend answers JOB_STATUS / STATUS from inside
+long steps (init cals, ARM load) through `kc705_rpc_service()`.
+
+Original notes:
+
+* `radio_talise.c`: AD9378-2 through the ADI Talise API. The no-OS `projects/adrv9009/src/app/`
   code (`app_talise.c`, `app_clocking.c`, `app_jesd.c`) is still the model for the call order, but the
   binaries and profile must be the AD9378-2 ones (see below and `docs/ad9378-2_review.md`).
 

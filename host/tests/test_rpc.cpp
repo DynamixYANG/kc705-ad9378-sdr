@@ -319,3 +319,88 @@ TEST(Rpc, UseCaseBeforeInitIsApplied)
     EXPECT_EQ(r.profileInfo().name, "tx491_orx491");
     EXPECT_EQ(dev.sampleRate(), 491520000.0);
 }
+
+// The Talise backend serves the mailbox from inside long steps (init cals, ARM load). Model that with a
+// sim backend whose INIT_CALS step rings the doorbell itself and calls kc705_rpc_service().
+namespace nested {
+uint32_t regs[0x10000];
+kc705_rpc_server_t *fw;
+kc705_radio_ops_t ops;
+uint32_t seen[3][4];
+
+uint32_t ring(uint16_t seq, uint16_t op, std::initializer_list<uint32_t> args)
+{
+    regs[KC705_MBOX_REQ_WORD(0) / 4] = kc705_rpc_hdr(seq, op);
+    regs[KC705_MBOX_REQ_WORD(1) / 4] = uint32_t(args.size());
+    unsigned i = 2;
+    for (uint32_t a : args) regs[KC705_MBOX_REQ_WORD(i++) / 4] = a;
+    regs[KC705_MBOX_DOORBELL / 4] = KC705_MBOX_DOORBELL_GO_MASK | seq;
+    EXPECT_EQ(kc705_rpc_service(fw), 1);
+    EXPECT_EQ(regs[KC705_MBOX_RESP_STATUS / 4], KC705_MBOX_RESP_STATUS_DONE_MASK | seq);
+    return kc705_rpc_hdr_code(regs[KC705_MBOX_RESP_WORD(0) / 4]);
+}
+
+int init_cals(void *c, uint32_t mask)
+{
+    seen[0][0] = ring(1, KC705_OP_JOB_STATUS, {fw->job.id});
+    seen[0][1] = regs[KC705_MBOX_RESP_WORD(2) / 4]; // state
+    seen[0][2] = regs[KC705_MBOX_RESP_WORD(3) / 4]; // step
+    seen[1][0] = ring(2, KC705_OP_STATUS, {});
+    seen[2][0] = ring(3, KC705_OP_CAL_RUN, {1});
+    seen[2][1] = ring(4, KC705_OP_TEMPERATURE, {});
+    // a nested poll serves requests only, never advances the job
+    seen[2][2] = uint32_t(kc705_rpc_poll(fw));
+    return kc705_radio_sim_ops.init_cals(c, mask);
+}
+unsigned one_profile(void *) { return 1; }
+} // namespace nested
+
+TEST(Rpc, MailboxServedInsideLongStep)
+{
+    using namespace nested;
+    kc705_radio_sim_t radio;
+    kc705_radio_sim_init(&radio);
+    ops = kc705_radio_sim_ops;
+    ops.init_cals = init_cals;
+    kc705_bus_t bus{[](void *, uint32_t a) { return regs[(a / 4) & 0xFFFF]; },
+                    [](void *, uint32_t a, uint32_t v) { regs[(a / 4) & 0xFFFF] = v; }, nullptr};
+    static kc705_rpc_server_t srv;
+    fw = &srv;
+    kc705_rpc_init(fw, bus, &ops, &radio);
+    uint32_t req[10] = {KC705_OP_INIT, 8}, resp[64], n = 0;
+    kc705_rpc_handle(fw, req, 10, resp, &n);
+    ASSERT_EQ(resp[0] & 0xFFFF, KC705_RPC_ST_JOB_STARTED);
+    for (int i = 0; i < 20 && fw->job.state == KC705_JOB_RUNNING; i++) kc705_rpc_poll(fw);
+    EXPECT_EQ(fw->job.state, KC705_JOB_DONE);
+    EXPECT_EQ(fw->ready, 1u);
+    EXPECT_EQ(seen[0][0], KC705_RPC_ST_OK);
+    EXPECT_EQ(seen[0][1], KC705_JOB_RUNNING);
+    EXPECT_EQ(seen[0][2], KC705_STEP_INIT_CALS);
+    EXPECT_EQ(seen[1][0], KC705_RPC_ST_OK);
+    EXPECT_EQ(seen[2][0], KC705_RPC_ST_BUSY);
+    EXPECT_EQ(seen[2][1], KC705_RPC_ST_BUSY);
+    EXPECT_EQ(seen[2][2], 0u);
+}
+
+TEST(Rpc, UseCaseFallsBackWhenRecommendedProfileMissing)
+{
+    // the board backend has only tx491_orx491; presets that recommend tx245_orx245 keep the current profile
+    kc705_radio_sim_t radio;
+    kc705_radio_sim_init(&radio);
+    static kc705_radio_ops_t ops = kc705_radio_sim_ops;
+    ops.profile_count = nested::one_profile; // sim profile 0 = tx245_orx245 only
+    static uint32_t regs[0x10000];
+    kc705_bus_t bus{[](void *, uint32_t a) { return regs[(a / 4) & 0xFFFF]; },
+                    [](void *, uint32_t a, uint32_t v) { regs[(a / 4) & 0xFFFF] = v; }, nullptr};
+    static kc705_rpc_server_t fw;
+    kc705_rpc_init(&fw, bus, &ops, &radio);
+    uint32_t req[18] = {KC705_OP_USE_CASE_SET, 16}, resp[64], n = 0;
+    kc705_rpc_put_str32(&req[2], "dpd_2t1r"); // recommends tx491_orx491
+    kc705_rpc_put_str32(&req[10], "");
+    kc705_rpc_handle(&fw, req, 18, resp, &n);
+    EXPECT_EQ(resp[0] & 0xFFFF, KC705_RPC_ST_JOB_STARTED);
+    EXPECT_EQ(fw.profile, 0);
+    kc705_rpc_put_str32(&req[10], "tx491_orx491"); // an explicit profile that does not exist is still an error
+    kc705_rpc_handle(&fw, req, 18, resp, &n);
+    EXPECT_EQ(resp[0] & 0xFFFF, KC705_RPC_ST_NOT_FOUND);
+}
