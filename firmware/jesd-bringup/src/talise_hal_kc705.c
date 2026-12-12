@@ -8,6 +8,17 @@
 #include "ad9528.h"
 
 int hal_log_spi;   /* 1: print every SPI access */
+/* optional: called from ADIHAL_wait_us and during long SPI writes (ARM image) so the application can
+ * keep serving its host interface while the Talise API blocks; must not touch the AD9378 SPI */
+void (*hal_idle_hook)(void);
+static uint32_t hal_spi_count;
+
+/* the Talise API writes the ARM image in small chunks without waits: call the hook every 256 accesses */
+static void hal_spi_tick(void)
+{
+	if (hal_idle_hook && (++hal_spi_count & 0xFF) == 0)
+		hal_idle_hook();
+}
 
 adiHalErr_t ADIHAL_openHw(void *devHalInfo, uint32_t halTimeout_ms)
 {
@@ -58,21 +69,24 @@ adiHalErr_t ADIHAL_spiWriteByte(void *devHalInfo, uint16_t addr, uint8_t data)
 	(void)devHalInfo;
 	if (hal_log_spi)
 		cprintf("  spi w %04x %02x\r\n", addr, data);
+	hal_spi_tick();
 	return spi_reg_write(SPI_CS_AD9378, addr, data) ? ADIHAL_SPI_FAIL : ADIHAL_OK;
 }
 
 adiHalErr_t ADIHAL_spiWriteBytes(void *devHalInfo, uint16_t *addr, uint8_t *data, uint32_t count)
 {
 	uint32_t i;
-	for (i = 0; i < count; i++)
+	for (i = 0; i < count; i++) {
 		if (ADIHAL_spiWriteByte(devHalInfo, addr[i], data[i]) != ADIHAL_OK)
 			return ADIHAL_SPI_FAIL;
+	}
 	return ADIHAL_OK;
 }
 
 adiHalErr_t ADIHAL_spiReadByte(void *devHalInfo, uint16_t addr, uint8_t *readdata)
 {
 	(void)devHalInfo;
+	hal_spi_tick();
 	if (spi_reg_read(SPI_CS_AD9378, addr, readdata))
 		return ADIHAL_SPI_FAIL;
 	if (hal_log_spi)
@@ -112,7 +126,16 @@ adiHalErr_t ADIHAL_spiReadField(void *devHalInfo, uint16_t addr, uint8_t *fieldV
 adiHalErr_t ADIHAL_wait_us(void *devHalInfo, uint32_t time_us)
 {
 	(void)devHalInfo;
+	if (hal_idle_hook && time_us >= 100u) {
+		while (time_us >= 1000u) {
+			delay_us(1000u);
+			time_us -= 1000u;
+			hal_idle_hook();
+		}
+	}
 	delay_us(time_us);
+	if (hal_idle_hook)
+		hal_idle_hook();
 	return ADIHAL_OK;
 }
 

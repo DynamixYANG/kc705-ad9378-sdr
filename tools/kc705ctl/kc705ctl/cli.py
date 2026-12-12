@@ -185,7 +185,13 @@ def _rate_label(rate, profile_rate):
 def _use_case_stream(args, dev, u, rate=None):
     """Highest host rate (MSPS) that streams continuously in sc16 for use case u, using FPGA resampling."""
     if rate is None:
-        rate = dev.rpc.profile_info(u["profile"])["sample_rate"]
+        try:
+            rate = dev.rpc.profile_info(u["profile"])["sample_rate"]
+        except RpcError as e:
+            if e.status != regmap.ST["NOT_FOUND"]:
+                raise
+            # the board lacks the preset's recommended profile; USE_CASE_SET then keeps the active one
+            rate = dev.rpc.profile_info()["sample_rate"]
     n_tx = bin(u["tx_mask"]).count("1")
     return link_mod.max_host_rate(_link(args, dev), rate, n_tx, 1 if u["orx_enable"] else 0, _max_log2(dev))
 

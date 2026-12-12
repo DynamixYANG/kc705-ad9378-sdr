@@ -12,6 +12,7 @@ add_compile_options(-Wall -Wextra)
 
 option(KC705_BUILD_SOAPY "Build the SoapySDR module" ON)
 option(KC705_BUILD_TESTS "Build unit tests" ON)
+option(KC705_BUILD_GUI "Build the Qt configuration GUI (kc705-gui)" ON)
 
 # Generated headers must match the YAML sources.
 find_package(Python3 COMPONENTS Interpreter)
@@ -49,6 +50,29 @@ add_executable(kc705-sim host/sim/kc705_sim_main.cpp)
 target_include_directories(kc705-sim PRIVATE host/sim)
 target_link_libraries(kc705-sim kc705)
 install(TARGETS kc705-sim RUNTIME DESTINATION bin)
+
+if(KC705_BUILD_GUI)
+    find_package(QT NAMES Qt6 Qt5 COMPONENTS Widgets QUIET)
+    if(QT_FOUND)
+        find_package(Qt${QT_VERSION_MAJOR} COMPONENTS Widgets QUIET)
+    endif()
+    if(QT_FOUND AND Qt${QT_VERSION_MAJOR}Widgets_FOUND)
+        set(CMAKE_AUTOMOC ON)
+        add_executable(kc705-gui host/gui/main.cpp host/gui/MainWindow.cpp host/gui/DeviceWorker.cpp
+                                 host/gui/SpectrumView.cpp)
+        target_link_libraries(kc705-gui kc705 Qt${QT_VERSION_MAJOR}::Widgets)
+        install(TARGETS kc705-gui RUNTIME DESTINATION bin)
+        if(KC705_BUILD_TESTS)
+            enable_testing()
+            add_test(NAME kc705_gui_selftest
+                     COMMAND kc705-gui transport=mock --shots ${CMAKE_BINARY_DIR}/gui_shots)
+            set_tests_properties(kc705_gui_selftest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+        endif()
+        set(CMAKE_AUTOMOC OFF)
+    else()
+        message(WARNING "Qt Widgets not found: skipping kc705-gui (apt install qt6-base-dev libgl1-mesa-dev)")
+    endif()
+endif()
 
 if(KC705_BUILD_SOAPY)
     find_package(SoapySDR CONFIG)

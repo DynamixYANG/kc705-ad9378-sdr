@@ -86,6 +86,7 @@ RpcReply RpcClient::call(uint16_t op, const std::vector<uint32_t> &args, double 
     req.push_back(uint32_t(args.size()));
     req.insert(req.end(), args.begin(), args.end());
     t_.writeBlock(KC705_MBOX_REQ_BUF, req.data(), req.size());
+    t_.write32(KC705_MBOX_RESP_STATUS, 0); // drop a stale DONE left by an earlier client (we hold the lock)
     t_.write32(KC705_MBOX_DOORBELL, KC705_MBOX_DOORBELL_GO_MASK | seq);
 
     const auto start = Clock::now();
@@ -122,7 +123,7 @@ void RpcClient::waitJob(uint32_t jobId, double timeoutS, const std::function<voi
     const auto deadline = Clock::now() + std::chrono::duration<double>(timeoutS);
     uint32_t lastStep = ~0u;
     for (;;) {
-        RpcReply r = call(KC705_OP_JOB_STATUS, {jobId});
+        RpcReply r = call(KC705_OP_JOB_STATUS, {jobId}, 5.0); // firmware answers from inside long steps, allow slack
         uint32_t state = r.words.size() > 0 ? r.words[0] : KC705_JOB_FAILED;
         uint32_t step = r.words.size() > 1 ? r.words[1] : 0;
         uint32_t err = r.words.size() > 2 ? r.words[2] : 0;

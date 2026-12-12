@@ -30,6 +30,8 @@ typedef struct {
     uint16_t last_seq;
     int have_seq;
     uint32_t heartbeat;
+    int in_step; /* a job step is running: requests are being served from inside it (kc705_rpc_service) */
+    int depth;   /* requests being handled; > 1 when one is served from inside another */
 
     /* radio state */
     uint32_t step;      /* last completed step */
@@ -66,6 +68,15 @@ void kc705_rpc_init(kc705_rpc_server_t *s, kc705_bus_t bus, const kc705_radio_op
 
 /* Service one doorbell if pending, otherwise advance a running job by one step. Returns 1 if work was done. */
 int kc705_rpc_poll(kc705_rpc_server_t *s);
+
+/* Serve one pending doorbell without advancing any job. The radio backend calls this (through main.c)
+ * while a long step waits, so JOB_STATUS / STATUS keep answering; everything else answers BUSY then.
+ * Returns 1 if a request was served. */
+int kc705_rpc_service(kc705_rpc_server_t *s);
+
+/* Advance and publish SYS.FW_HEARTBEAT now (main.c calls it from inside long Talise calls, where the
+ * normal every-1024-polls update would stall). */
+void kc705_rpc_heartbeat(kc705_rpc_server_t *s);
 
 /* Run a request directly (used by poll and by unit tests). req/resp are word arrays as in the mailbox. */
 void kc705_rpc_handle(kc705_rpc_server_t *s, const uint32_t *req, uint32_t req_words, uint32_t *resp, uint32_t *resp_words);

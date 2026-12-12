@@ -127,7 +127,16 @@ static void job_fail(kc705_rpc_server_t *s, uint32_t step, int r)
     }
 }
 
+static void job_advance_step(kc705_rpc_server_t *s);
+
 static void job_advance(kc705_rpc_server_t *s)
+{
+    s->in_step = 1;
+    job_advance_step(s);
+    s->in_step = 0;
+}
+
+static void job_advance_step(kc705_rpc_server_t *s)
 {
     int r;
     switch (s->job.kind) {
@@ -221,6 +230,9 @@ static uint32_t result(call_t *c, int r)
     return KC705_RPC_ST_HW_ERROR;
 }
 
+/* the radio hardware is in use by a running step or an outer request: answer from the state machine only */
+static int hw_busy(const kc705_rpc_server_t *s) { return s->in_step || s->depth > 1; }
+
 static int job_running(kc705_rpc_server_t *s) { return s->job.state == KC705_JOB_RUNNING && s->job.kind != KC705_JOBKIND_NONE; }
 
 /* the ORx input of the active profile can be changed without re-initialising the AD9378-2 */
@@ -250,13 +262,16 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
     case KC705_OP_STATUS: {
         uint32_t js[5] = {0};
         int32_t t = 0;
-        o->jesd_status(s->radio, js);
-        o->temperature(s->radio, &t);
+        /* inside a running step the radio hardware belongs to that step: report the state machine only */
+        if (!hw_busy(s)) {
+            o->jesd_status(s->radio, js);
+            o->temperature(s->radio, &t);
+        }
         put(c, s->step);
         put(c, s->ready);
         put(c, s->err_step);
         put(c, s->err_code);
-        put(c, o->lo_locked(s->radio));
+        put(c, hw_busy(s) ? 0u : o->lo_locked(s->radio));
         put(c, (js[0] == 3 ? 1u : 0u) | (js[1] == 3 ? 2u : 0u));
         put(c, (uint32_t)t);
         return KC705_RPC_ST_OK;
@@ -300,12 +315,14 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
     }
     case KC705_OP_TEMPERATURE: {
         int32_t t = 0;
+        if (hw_busy(s)) return KC705_RPC_ST_BUSY;
         r = o->temperature(s->radio, &t);
         if (!r) put(c, (uint32_t)t);
         return result(c, r);
     }
     case KC705_OP_CLK_STATUS: {
         uint32_t src = 0, lk = 0;
+        if (hw_busy(s)) return KC705_RPC_ST_BUSY;
         r = o->clk_status(s->radio, &src, &lk);
         if (!r) {
             put(c, src);
@@ -356,7 +373,7 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
     default: break;
     }
 
-    if (job_running(s)) return KC705_RPC_ST_BUSY;
+    if (job_running(s) || hw_busy(s)) return KC705_RPC_ST_BUSY;
 
     /* lifecycle and jobs */
     switch (op) {
@@ -398,6 +415,8 @@ static uint32_t dispatch(kc705_rpc_server_t *s, uint16_t op, call_t *c)
         uidx = find_use_case(s, name);
         if (uidx < 0) return KC705_RPC_ST_NOT_FOUND;
         pidx = find_profile(s, pname[0] ? pname : kc705_use_cases[uidx].profile);
+        /* a backend without the recommended profile (the board has only tx491_orx491): keep the current one */
+        if (pidx < 0 && !pname[0]) pidx = find_profile(s, "");
         if (pidx < 0) return KC705_RPC_ST_NOT_FOUND;
         s->use_case = (uint32_t)uidx;
         s->init_cal_mask = kc705_use_cases[uidx].init_cals;
@@ -621,7 +640,13 @@ void kc705_rpc_handle(kc705_rpc_server_t *s, const uint32_t *req, uint32_t req_w
     *resp_words = 2 + c.nr;
 }
 
-int kc705_rpc_poll(kc705_rpc_server_t *s)
+void kc705_rpc_heartbeat(kc705_rpc_server_t *s)
+{
+    s->heartbeat = (s->heartbeat | 0x3FFu) + 1u;
+    WR(s, KC705_SYS_FW_HEARTBEAT, s->heartbeat >> 10);
+}
+
+int kc705_rpc_service(kc705_rpc_server_t *s)
 {
     uint32_t db = RD(s, KC705_MBOX_DOORBELL);
     s->heartbeat++;
@@ -645,13 +670,22 @@ int kc705_rpc_poll(kc705_rpc_server_t *s)
         /* the seq in the doorbell is authoritative */
         req[0] = kc705_rpc_hdr(seq, kc705_rpc_hdr_code(req[0]));
 
+        s->depth++;
         kc705_rpc_handle(s, req, 2 + n, resp, &nresp);
+        s->depth--;
         for (i = 0; i < nresp; i++) WR(s, KC705_MBOX_RESP_WORD(i), resp[i]);
         WR(s, KC705_MBOX_RESP_STATUS, KC705_MBOX_RESP_STATUS_DONE_MASK | seq);
         s->last_seq = seq;
         s->have_seq = 1;
         return 1;
     }
+    return 0;
+}
+
+int kc705_rpc_poll(kc705_rpc_server_t *s)
+{
+    if (s->in_step) return kc705_rpc_service(s); /* called from inside a step: never nest jobs */
+    if (kc705_rpc_service(s)) return 1;
     if (job_running(s)) {
         job_advance(s);
         return 1;
