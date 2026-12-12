@@ -277,3 +277,28 @@ same steps are proven on the board with the jesd-bringup console (`docs/calibrat
 * UDP receive uses one `recv` per packet; switch to `recvmmsg` and pinned stream threads for 10GbE line rate.
 * Conversions are scalar C++ (auto-vectorised); add AVX2 kernels when profiling on the target PC.
 * `radio_talise.c` (the real firmware backend on MicroBlaze) is not written yet; see `firmware/kc705-cfgd/README.md`.
+
+## kc705-gui（C++ Qt 配置工具）
+
+`kc705-gui` 构建在 libkc705 之上（Qt 6 或 Qt 5 Widgets，`apt install qt6-base-dev`；没装 Qt 时 CMake 跳过它）。
+
+```
+build/kc705-gui                         # 默认 transport=pcie
+build/kc705-gui transport=sfp,addr=192.168.10.2
+build/kc705-gui transport=mock          # 仿真板，不需要硬件
+```
+
+所有设备调用都放在一个工作线程里跑，INIT、校准这类长 job 不会卡住界面。选项卡：
+
+| 选项卡 | 内容 |
+|---|---|
+| 状态 | step / ready / 错误、LO 锁定、JESD、温度、固件 / API / ARM 版本、FW_HEARTBEAT、采样率；INIT（带步骤进度条）、RELINK、RESET |
+| 射频 LO / 增益 | RF / AUX LO 设置并读回；Tx1/Tx2 衰减；ORx 输入切换；ORx 增益索引；GET_RANGES |
+| Profile / Use case | profile 列表、信息、加载；use case 预设信息和应用 |
+| 校准 | init 校准掩码（逐位勾选）、设为 INIT 掩码 / 立即运行；tracking 掩码；逐项 TRACK_CAL_STATUS 表；ORx-off 窗口 |
+| JESD | JESD_STATUS 解码（FPGA 状态、deframer 0x86 检查、framer）、RELINK、PRBS |
+| 采集 / 频谱 | burst 引擎采集到 DDR3 并读回（ORX.SRC、抽取、样点数），Blackman-Harris + Welch 频谱 / 时域 I/Q，保存 .cf32 |
+| 寄存器 | 任意 FPGA 寄存器读写（写完自动读回） |
+| BIST | 按 `docs/handover/bist-debug-plan.md` 预留 P0 / P1 / P2 选项，后端完成前全部禁用 |
+
+`kc705-gui transport=mock --shots DIR` 会自动跑一遍：连接、INIT、设置 LO、采集，然后把每个选项卡截图存到 DIR。ctest 里的 `kc705_gui_selftest` 用的就是这个模式。

@@ -5,7 +5,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build python3-yaml python3-pytest libsoapysdr-dev soapysdr-tools libgtest-dev
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build python3-yaml python3-pytest libsoapysdr-dev soapysdr-tools libgtest-dev qt6-base-dev
       - run: cmake -S . -B build -G Ninja && ninja -C build
       - run: cd build && ctest --output-on-failure
       - run: python3 -m pytest -q tools/kc705ctl/tests
