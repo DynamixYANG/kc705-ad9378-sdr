@@ -204,6 +204,9 @@ void MainWindow::runJob(const QString &what,
     worker_.post(what, [this, what, fn](Device &d) {
         fn(d, [this](uint32_t step) {
             ui([this, step] {
+                // the 1 s status poll is skipped while the job holds the worker: show the step here
+                stStep_->setText(QString("%1 (%2)").arg(QString::fromStdString(kc705::stepName(step))).arg(step));
+                stReady_->setText("<b style='color:#c80'>job 运行中</b>");
                 initProgress_->setValue(int(step));
                 initProgress_->setFormat(QString("%1 (%2/9)").arg(QString::fromStdString(kc705::stepName(step))).arg(step));
             });

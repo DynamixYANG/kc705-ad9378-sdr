@@ -41,26 +41,42 @@ int main(int argc, char **argv)
                     return;
                 }
         };
-        // a fixed script, spaced so that each worker task finishes before the next step
-        QTimer::singleShot(1500, &w, [&] { click("INIT（完整 bring-up）"); });
-        QTimer::singleShot(6000, &w, [&] { click("设置 RF LO"); });
-        QTimer::singleShot(7000, &w, [&] {
-            tabs->setCurrentIndex(5);
-            click("采集");
-        });
-        QTimer::singleShot(10000, &w, [&] {
-            for (int i = 0; i < tabs->count(); i++) {
-                tabs->setCurrentIndex(i);
-                QApplication::processEvents();
-                w.grab().save(QString("%1/tab%2.png").arg(shots).arg(i));
-            }
+        // script driven by the log: each step starts when the previous one reported back (the real board's
+        // INIT takes ~35 s, the mock's well under a second); gives up after 180 s
+        auto *timer = new QTimer(&w);
+        auto *stage = new int(0);
+        auto *elapsed = new int(0);
+        QObject::connect(timer, &QTimer::timeout, &w, [&, timer, stage, elapsed] {
             const QString log = w.findChild<QPlainTextEdit *>()->toPlainText();
-            fprintf(stderr, "%s\n", log.toUtf8().constData());
-            const bool ok = log.contains("已连接") && log.contains("INIT") && log.contains(" 完成") &&
-                            log.contains("RF LO 读回") && log.contains("采集完成") && !log.contains("[错误]");
-            fprintf(stderr, "self-test %s\n", ok ? "PASSED" : "FAILED");
-            app.exit(ok ? 0 : 1);
+            *elapsed += 250;
+            if (*stage == 0 && log.contains("已连接")) {
+                click("INIT（完整 bring-up）");
+                *stage = 1;
+            } else if (*stage == 1 && log.contains("INIT") && log.contains(" 完成")) {
+                click("设置 RF LO");
+                *stage = 2;
+            } else if (*stage == 2 && log.contains("RF LO 读回")) {
+                tabs->setCurrentIndex(5);
+                click("采集");
+                *stage = 3;
+            } else if ((*stage == 3 && log.contains("采集完成")) || log.contains("[错误]") || *elapsed > 180000) {
+                timer->stop();
+                QTimer::singleShot(1500, &w, [&] { // let the status poll refresh
+                    for (int i = 0; i < tabs->count(); i++) {
+                        tabs->setCurrentIndex(i);
+                        QApplication::processEvents();
+                        w.grab().save(QString("%1/tab%2.png").arg(shots).arg(i));
+                    }
+                    const QString l = w.findChild<QPlainTextEdit *>()->toPlainText();
+                    fprintf(stderr, "%s\n", l.toUtf8().constData());
+                    const bool ok = l.contains("已连接") && l.contains(" 完成") && l.contains("RF LO 读回") &&
+                                    l.contains("采集完成") && !l.contains("[错误]");
+                    fprintf(stderr, "self-test %s\n", ok ? "PASSED" : "FAILED");
+                    app.exit(ok ? 0 : 1);
+                });
+            }
         });
+        timer->start(250);
     }
     return app.exec();
 }
