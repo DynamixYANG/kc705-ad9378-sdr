@@ -74,6 +74,10 @@ int kc705_rpc_poll(kc705_rpc_server_t *s);
  * Returns 1 if a request was served. */
 int kc705_rpc_service(kc705_rpc_server_t *s);
 
+/* Advance and publish SYS.FW_HEARTBEAT now (main.c calls it from inside long Talise calls, where the
+ * normal every-1024-polls update would stall). */
+void kc705_rpc_heartbeat(kc705_rpc_server_t *s);
+
 /* Run a request directly (used by poll and by unit tests). req/resp are word arrays as in the mailbox. */
 void kc705_rpc_handle(kc705_rpc_server_t *s, const uint32_t *req, uint32_t req_words, uint32_t *resp, uint32_t *resp_words);
 

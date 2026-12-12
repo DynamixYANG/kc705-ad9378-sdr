@@ -640,6 +640,12 @@ void kc705_rpc_handle(kc705_rpc_server_t *s, const uint32_t *req, uint32_t req_w
     *resp_words = 2 + c.nr;
 }
 
+void kc705_rpc_heartbeat(kc705_rpc_server_t *s)
+{
+    s->heartbeat = (s->heartbeat | 0x3FFu) + 1u;
+    WR(s, KC705_SYS_FW_HEARTBEAT, s->heartbeat >> 10);
+}
+
 int kc705_rpc_service(kc705_rpc_server_t *s)
 {
     uint32_t db = RD(s, KC705_MBOX_DOORBELL);

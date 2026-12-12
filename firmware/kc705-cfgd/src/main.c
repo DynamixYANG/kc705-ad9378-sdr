@@ -21,7 +21,7 @@ extern void (*hal_idle_hook)(void);
 
 static kc705_rpc_server_t srv;
 static kc705_radio_talise_t radio;
-static uint32_t last_idle;
+static uint32_t last_idle, last_beat;
 
 /* register offsets as seen from PCIe / UDP; the MicroBlaze sees the same window at 0x7C000000 */
 static uint32_t bus_rd(void *ctx, uint32_t addr)
@@ -41,6 +41,10 @@ static void idle_poll(void)
 {
     uint32_t t = ticks();
     if ((uint32_t)(t - last_idle) < 500u * TICKS_PER_US) return;
+    if ((uint32_t)(t - last_beat) >= 100000u * TICKS_PER_US) { /* keep FW_HEARTBEAT moving: ~10 Hz */
+        last_beat = t;
+        kc705_rpc_heartbeat(&srv);
+    }
     last_idle = t;
     kc705_rpc_service(&srv);
 }
