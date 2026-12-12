@@ -17,6 +17,19 @@ xsct scripts/build_fw.tcl [system_top.xsa]       # -> build/kc705_cfgd.elf
 xsct: connect; targets -set -filter {name =~ "MicroBlaze*"}; stop; dow build/kc705_cfgd.elf; con
 ```
 
+Boot from flash (no JTAG): `boot/bootloader.c` sits in the MicroBlaze LMB BRAM of the bitstream and copies
+the firmware image from BPI flash offset 0x01000000 into DDR3 at power-up.
+
+```
+xsct scripts/build_boot.tcl <system_top.xsa>     # bootloader, updatemem -> build/boot/system_top_boot.bit,
+                                                 # mkimage -> build/boot/kc705_cfgd_flash.bin
+vivado -mode batch -source scripts/program_flash.tcl -tclargs build/boot   # bit at 0x0, image at 0x01000000
+```
+
+Keep SW13 A25/A24 = 00. A blank or corrupt image makes the bootloader print why on the UART and wait, so
+JTAG loading (`dow`) still works. To update only the firmware, rerun build_fw.tcl + build_boot.tcl and
+program again.
+
 On the board only `tx491_orx491` exists (the FPGA links are fixed at 9.8304 Gb/s); use cases that
 recommend `tx245_orx245` keep the current profile. JESD PRBS, eye scan, custom gain tables and an
 external 10 MHz reference answer NOT_SUPPORTED. The backend answers JOB_STATUS / STATUS from inside
